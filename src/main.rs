@@ -110,12 +110,16 @@ fn run(cli: Cli) -> Result<(String, bool), String> {
     let policy = policy
         .map(|path| Policy::parse(&read_text(&path)?, &table))
         .transpose()?;
-    let facts = |path: &Path| {
-        let data = read(path, max_size.saturating_mul(1 << 20))?;
-        parse::parse(&data)
-            .map_err(|e| format!("{}: {e}", report::printable(&path.display().to_string())))
+    let limit = max_size.saturating_mul(1 << 20);
+    let named = |path: &Path, e: parse::ParseError| {
+        format!("{}: {e}", report::printable(&path.display().to_string()))
     };
-    let mut result = diff::diff(&facts(&old)?, &facts(&new)?, &table);
+    let before = parse::parse(&read(&old, limit)?).map_err(|e| named(&old, e))?;
+    let data = read(&new, limit)?;
+    let after = parse::parse(&data).map_err(|e| named(&new, e))?;
+    let mut result = diff::diff(&before, &after, &table);
+    diff::locate(&mut result, |targets| parse::trace(&data, targets))
+        .map_err(|e| named(&new, e))?;
     policy::apply(&mut result, policy.as_ref(), &fail_on);
     let output = match format {
         Format::Text => report::text(&result, verbose),

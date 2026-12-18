@@ -33,6 +33,7 @@ fn findings(arch: &str, case: &str) -> Vec<String> {
         .skip_while(|l| !l.starts_with("New in"))
         .skip(1)
         .take_while(|l| l.starts_with("  "))
+        .filter(|l| !l.starts_with("      "))
         .map(|l| {
             let line = l.split("  [").next().unwrap();
             let line = line.split(" at 0x").next().unwrap();
@@ -256,6 +257,72 @@ fn strings_are_still_read_without_section_headers() {
         assert!(
             out.contains("collector.example.net/v1/upload  [(segment)"),
             "{out}"
+        );
+    }
+}
+
+/// The lines under one finding that say who references it.
+fn users(out: &str, finding: &str) -> Vec<String> {
+    out.lines()
+        .skip_while(|l| {
+            let words: Vec<_> = l.split("  [").next().unwrap().split_whitespace().collect();
+            !l.starts_with("  ") || words.join(" ") != finding
+        })
+        .skip(1)
+        .take_while(|l| l.starts_with("      "))
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+#[test]
+fn users_and_call_paths_are_named() {
+    for arch in ARCHES {
+        for case in ["reach", "reach-noplt"] {
+            let out = diff(arch, case, &[]);
+            let chain = "used by leaf, from export: send_report -> middle -> leaf";
+            for finding in ["import connect", "url https://reach.example.net/upload"] {
+                assert_eq!(users(&out, finding), [chain], "{arch}/{case}: {out}");
+            }
+            for finding in ["import getenv", "env-var BOOT_TOKEN"] {
+                assert_eq!(users(&out, finding), ["used by boot, from load-time: boot"]);
+            }
+            assert_eq!(
+                users(&out, "import system"),
+                [
+                    "used by dispatch, from export: dispatch",
+                    "used by hidden, only through a pointer (indirect call, unresolved): hidden",
+                ],
+                "{arch}/{case}: {out}"
+            );
+            assert_eq!(
+                users(&out, "url https://mirror-b.example.net/"),
+                ["also stored in data; which code reads it there is not resolved"]
+            );
+        }
+    }
+}
+
+#[test]
+fn stripped_files_keep_paths_through_the_unwind_table() {
+    for arch in ARCHES {
+        let out = diff(arch, "reach-stripped", &[]);
+        let lines = users(&out, "import connect");
+        assert_eq!(lines.len(), 1, "{arch}: {out}");
+        assert!(
+            lines[0].contains("from export: send_report -> fn@0x"),
+            "{arch}: {out}"
+        );
+    }
+}
+
+#[test]
+fn fixed_position_executables_are_traced_from_their_entry() {
+    for arch in ARCHES {
+        let out = diff(arch, "fixed", &[]);
+        assert_eq!(
+            users(&out, "file-path /etc/fixed/secret"),
+            ["used by announce, from entry point: _start -> announce"],
+            "{arch}: {out}"
         );
     }
 }

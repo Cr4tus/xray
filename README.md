@@ -4,7 +4,7 @@ Compares two versions of a native binary or shared library and lists what the ne
 
 It is a review aid for dependency and package updates. It is not a malware detector, and an empty report is no verdict on a file.
 
-Status: milestone 2. ELF only, x86-64 and AArch64.
+Status: milestone 3. ELF only, x86-64 and AArch64.
 
 ## Use
 
@@ -14,6 +14,20 @@ cargo run --release -- diff old.so new.so --format json
 cargo run --release -- diff old.so new.so --format sarif
 cargo run --release -- diff old.so new.so --verbose   # also list what was removed as noise
 ```
+
+## Who uses it
+
+For each new import and string, the report names up to three functions that reference it, and a chain of direct calls leading to each from a load-time function, an exported function or the entry point:
+
+```text
+  import          connect  [.dynsym @ 0x4a8] (network)
+      used by leaf, from export: send_report -> middle -> leaf
+```
+
+- Only direct calls and jumps are followed. A function that is reached only through a pointer is reported as such, and the call is not guessed.
+- Code is read in order, not executed or recovered as a control-flow graph. On AArch64 an address is followed only through `adrp` with `add` or `ldr`, so a value moved between registers or spilled to the stack is missed.
+- "No reference found in the code" means this analysis found none. It does not mean the value is unused.
+- Stripped files take function starts from the unwind table (`.eh_frame_hdr`), and unnamed functions appear as `fn@0x...`.
 
 ## Policy and exit status
 
@@ -79,8 +93,6 @@ These rules can hide a real change. A URL whose only change is a version number 
 - Code is read in order from the start of each section, so data mixed into x86-64 code can be misread. Packing is guessed from entropy alone.
 - Functions without names (static functions in stripped files) cannot be matched between builds. Only a rise in their number is reported, and all of them are listed.
 - Android packed relocations are not read.
-- Nothing says which function uses a new import or string yet.
-
 The report prints a "Could not see" section for the cases the tool can detect.
 
 ## Test

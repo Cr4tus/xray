@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use crate::diff::{Finding, Report, Status};
+use crate::model::{Usage, Use};
 
 const EMPTY: &str =
     "No new facts found among those xray compares. That is not a verdict on the new file.";
@@ -20,6 +21,47 @@ pub fn printable(value: &str) -> String {
             }
         })
         .collect()
+}
+
+/// How many names of a long call path are shown at each end.
+const PATH_ENDS: usize = 4;
+
+fn chain(path: &[String]) -> String {
+    let mut names: Vec<String> = path.iter().map(|n| printable(n)).collect();
+    if names.len() > PATH_ENDS * 2 {
+        names.splice(PATH_ENDS..names.len() - PATH_ENDS, ["...".into()]);
+    }
+    names.join(" -> ")
+}
+
+fn one_use(found: &Use) -> String {
+    let function = printable(&found.function);
+    let how = match found.root {
+        Some(root) => format!("from {}: {}", root.label(), chain(&found.path)),
+        None if found.pointer => format!(
+            "only through a pointer (indirect call, unresolved): {}",
+            chain(&found.path)
+        ),
+        None => "no direct call path from a load-time or exported function".into(),
+    };
+    format!("used by {function}, {how}")
+}
+
+/// The lines that say who references a finding.
+pub(crate) fn used_by(usage: &Usage) -> Vec<String> {
+    let mut lines: Vec<String> = usage.uses.iter().map(one_use).collect();
+    if usage.total > usage.uses.len() {
+        lines.push(format!(
+            "and {} more functions",
+            usage.total - usage.uses.len()
+        ));
+    }
+    if usage.from_data {
+        lines.push("also stored in data; which code reads it there is not resolved".into());
+    } else if usage.total == 0 {
+        lines.push("no reference found in the code".into());
+    }
+    lines
 }
 
 pub fn text(report: &Report, verbose: bool) -> String {
@@ -67,6 +109,11 @@ pub fn text(report: &Report, verbose: bool) -> String {
                 }
             }
             out.push('\n');
+            if let Some(usage) = &f.usage {
+                for line in used_by(usage) {
+                    let _ = writeln!(out, "      {line}");
+                }
+            }
         }
     }
     if covered > 0 {
@@ -149,6 +196,26 @@ fn status(status: &Status) -> String {
     }
 }
 
+fn usage(usage: Option<&Usage>) -> String {
+    let Some(usage) = usage else {
+        return "null".into();
+    };
+    let uses = array(usage.uses.iter().map(|u| {
+        format!(
+            "{{\"function\":{},\"address\":{},\"from\":{},\"through_pointer\":{},\"path\":{}}}",
+            quote(&u.function),
+            u.address,
+            u.root.map_or_else(|| "null".into(), |r| quote(r.label())),
+            u.pointer,
+            array(u.path.iter().map(|p| quote(p)))
+        )
+    }));
+    format!(
+        "{{\"functions\":{},\"from_data\":{},\"listed\":{uses}}}",
+        usage.total, usage.from_data
+    )
+}
+
 fn optional(value: Option<&String>) -> String {
     value.map_or_else(|| "null".into(), |v| quote(v))
 }
@@ -161,7 +228,7 @@ fn array(items: impl Iterator<Item = String>) -> String {
 pub fn json(report: &Report, verbose: bool) -> String {
     let findings = array(report.findings.iter().map(|f| {
         format!(
-            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{},\"key\":{},{},\"fails\":{}}}",
+            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{},\"key\":{},{},\"fails\":{},\"usage\":{}}}",
             quote(f.kind),
             quote(&f.value),
             quote(&f.section),
@@ -171,6 +238,7 @@ pub fn json(report: &Report, verbose: bool) -> String {
             quote(&f.key),
             status(&f.status),
             f.fails,
+            usage(f.usage.as_ref()),
         )
     }));
     let gained: Vec<String> = report
@@ -246,6 +314,8 @@ mod tests {
             key: "connect".into(),
             status: Status::New,
             fails: true,
+            places: vec![],
+            usage: None,
         });
         report
             .gained

@@ -1,0 +1,440 @@
+//! Which functions reference an import or a string, and how code gets there.
+//!
+//! Code is decoded in order, and only direct calls and jumps become edges.
+//! Anything reached through a pointer is reported as unresolved, not guessed.
+
+mod decode;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use object::LittleEndian as LE;
+use object::elf;
+use object::read::ReadRef;
+use object::read::elf::{FileHeader, ProgramHeader, Sym};
+
+use super::{MAX_STRING_LEN, Reader};
+use crate::model::{Root, Target, Trace, Usage, Use};
+use decode::{Event, Machine};
+
+const MAX_EVENTS: usize = 1 << 22;
+const MAX_FUNCTIONS: usize = 1 << 20;
+const MAX_POINTERS: usize = 1 << 20;
+/// Functions listed for one finding; the rest are counted.
+const MAX_USES: usize = 3;
+/// Function and target pairs remembered in all.
+const MAX_PAIRS: usize = 1 << 20;
+/// Longest call path followed.
+const MAX_DEPTH: usize = 64;
+
+/// Address ranges being looked for, each pointing at its targets.
+#[derive(Default)]
+struct Wanted(BTreeMap<u64, (u64, BTreeSet<usize>)>);
+
+impl Wanted {
+    fn add(&mut self, start: u64, length: u64, target: usize) {
+        let entry = self.0.entry(start).or_insert((length, BTreeSet::new()));
+        entry.0 = entry.0.max(length);
+        entry.1.insert(target);
+    }
+
+    fn at(&self, address: u64) -> Option<&BTreeSet<usize>> {
+        let (&start, (length, targets)) = self.0.range(..=address).next_back()?;
+        (address - start < *length).then_some(targets)
+    }
+}
+
+#[derive(Default)]
+struct Graph {
+    names: BTreeMap<u64, String>,
+    /// Function start to the starts it calls or tail-jumps to directly.
+    calls: BTreeMap<u64, BTreeSet<u64>>,
+    address_taken: BTreeSet<u64>,
+}
+
+impl Graph {
+    fn name(&self, address: u64) -> String {
+        self.names
+            .get(&address)
+            .cloned()
+            .unwrap_or_else(|| format!("fn@{address:#x}"))
+    }
+
+    /// Breadth-first from `roots`, giving each function reached its caller.
+    fn reach(&self, roots: &BTreeSet<u64>) -> BTreeMap<u64, Option<u64>> {
+        let mut parent: BTreeMap<u64, Option<u64>> = roots.iter().map(|&r| (r, None)).collect();
+        let mut queue: VecDeque<u64> = roots.iter().copied().collect();
+        while let Some(from) = queue.pop_front() {
+            for &to in self.calls.get(&from).into_iter().flatten() {
+                parent.entry(to).or_insert_with(|| {
+                    queue.push_back(to);
+                    Some(from)
+                });
+            }
+        }
+        parent
+    }
+
+    fn path(&self, parent: &BTreeMap<u64, Option<u64>>, mut at: u64) -> Vec<String> {
+        let mut path = vec![self.name(at)];
+        while let Some(&Some(up)) = parent.get(&at) {
+            if path.len() == MAX_DEPTH {
+                path.push("...".into());
+                break;
+            }
+            path.push(self.name(up));
+            at = up;
+        }
+        path.reverse();
+        path
+    }
+}
+
+impl<'a> Reader<'a> {
+    fn address_of(&self, offset: u64) -> Option<u64> {
+        self.segments
+            .iter()
+            .filter(|s| s.p_type(LE) == elf::PT_LOAD)
+            .find_map(|s| {
+                let within = offset.checked_sub(s.p_offset(LE))?;
+                (within < s.p_filesz(LE))
+                    .then(|| s.p_vaddr(LE).checked_add(within))
+                    .flatten()
+            })
+    }
+
+    /// Function starts from the unwind table, which stripping leaves in place.
+    fn unwind_starts(&self) -> Vec<u64> {
+        let Some(segment) = self
+            .segments
+            .iter()
+            .find(|s| s.p_type(LE) == elf::PT_GNU_EH_FRAME)
+        else {
+            return Vec::new();
+        };
+        let word = |offset: u64| {
+            self.data
+                .read_at::<object::I32<LE>>(offset)
+                .ok()
+                .map(|v| i64::from(v.get(LE)))
+        };
+        let (start, base) = (segment.p_offset(LE), segment.p_vaddr(LE));
+        // Only the layout GNU and LLVM linkers write: version 1, a count of
+        // four bytes, and a table of 32-bit offsets from the header.
+        let header = self.bytes(start, 4);
+        if header != Some(&[1, 0x1b, 0x03, 0x3b]) {
+            return Vec::new();
+        }
+        let Some(count) = start.checked_add(8).and_then(word) else {
+            return Vec::new();
+        };
+        let count = usize::try_from(count).unwrap_or(0).min(MAX_FUNCTIONS);
+        (0..count as u64)
+            .map_while(|i| word(start.checked_add(12 + i * 8)?))
+            .map(|delta| base.wrapping_add_signed(delta))
+            .collect()
+    }
+
+    pub(super) fn trace(mut self, targets: &[Target]) -> Trace {
+        let dynamic = self.dynamic();
+        let relocations = self.relocations(&dynamic);
+        let symbols = self.dynamic_symbols(&dynamic, &relocations);
+        let load = self.load_entries(&dynamic, &relocations, &symbols);
+        let machine = if self.arch == "x86-64" {
+            Machine::X86
+        } else {
+            Machine::Arm
+        };
+        let mut wanted = Wanted::default();
+
+        // Imports: every slot the loader fills with their address.
+        let by_name: BTreeMap<&str, usize> = targets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| match t {
+                Target::Import(name) => Some((name.as_str(), i)),
+                Target::Strings(_) => None,
+            })
+            .collect();
+        let lazy = [elf::R_X86_64_JUMP_SLOT.0, elf::R_AARCH64_JUMP_SLOT.0];
+        let direct = [elf::R_X86_64_GLOB_DAT.0, elf::R_AARCH64_GLOB_DAT.0];
+        // Imports whose address is also stored in ordinary data.
+        let mut in_data = BTreeSet::new();
+        for (&slot, reloc) in relocations.iter().filter(|(_, r)| r.symbol != 0) {
+            let name = symbols
+                .get(reloc.symbol as usize)
+                .and_then(|(s, _)| self.dynamic_name(&dynamic, u64::from(s.st_name(LE))));
+            if let Some(&target) = name.as_deref().and_then(|n| by_name.get(n)) {
+                wanted.add(slot, 8, target);
+                if !lazy.contains(&reloc.kind) && !direct.contains(&reloc.kind) {
+                    in_data.insert(target);
+                }
+            }
+        }
+
+        // Strings: the bytes from their start to their end.
+        for (target, t) in targets.iter().enumerate() {
+            let Target::Strings(offsets) = t else {
+                continue;
+            };
+            for &offset in offsets {
+                let length = self.name_length(offset).min(MAX_STRING_LEN as u64).max(1);
+                if let Some(address) = self.address_of(offset) {
+                    wanted.add(address, length, target);
+                }
+            }
+        }
+
+        let code = self.loaded_ranges(true);
+        let mut code: Vec<(u64, &'a [u8])> = code
+            .iter()
+            .filter(|(_, _, name)| !name.starts_with(".plt"))
+            .filter_map(|&(start, size, _)| {
+                Some((self.address_of(start)?, self.bytes(start, size)?))
+            })
+            .collect();
+        code.sort_unstable_by_key(|&(start, _)| start);
+        let is_code = |address: u64| range_of(&code, address).is_some();
+
+        let mut graph = Graph::default();
+        // Data words that point at something wanted, or at code.
+        let mut pointers: Vec<(u64, u64)> = relocations
+            .iter()
+            .filter(|(_, r)| r.symbol == 0)
+            .map(|(&slot, r)| (slot, r.addend as u64))
+            .collect();
+        for (start, size, name) in self.loaded_ranges(false) {
+            // Tables the loader reads are not pointers the program follows.
+            if [
+                ".dynamic",
+                ".dynsym",
+                ".rela.dyn",
+                ".rela.plt",
+                ".eh_frame",
+                ".eh_frame_hdr",
+                ".init_array",
+                ".fini_array",
+                ".preinit_array",
+            ]
+            .contains(&name.as_str())
+            {
+                continue;
+            }
+            let (Some(address), Some(bytes)) = (self.address_of(start), self.bytes(start, size))
+            else {
+                continue;
+            };
+            let skip = (address.wrapping_neg() % 8) as usize;
+            for (i, word) in bytes
+                .get(skip..)
+                .unwrap_or_default()
+                .chunks_exact(8)
+                .enumerate()
+            {
+                if pointers.len() >= MAX_POINTERS {
+                    self.limit("too many data pointers: some were not followed");
+                    break;
+                }
+                let value = word.try_into().map_or(0, u64::from_le_bytes);
+                pointers.push((address + (skip + i * 8) as u64, value));
+            }
+        }
+        let init_slots: BTreeSet<u64> = load
+            .iter()
+            .filter_map(|e| self.address_of(e.offset))
+            .collect();
+        for &(slot, value) in &pointers {
+            if init_slots.contains(&slot) {
+                continue;
+            }
+            if let Some(found) = wanted.at(value).cloned() {
+                for target in found {
+                    wanted.add(slot, 8, target);
+                    in_data.insert(target);
+                }
+            } else if is_code(value) {
+                graph.address_taken.insert(value);
+            }
+        }
+
+        // Names and starts of functions.
+        let mut starts: BTreeSet<u64> = self.unwind_starts().into_iter().collect();
+        let mut exported = BTreeSet::new();
+        for (symbol, _) in &symbols {
+            if symbol.st_shndx(LE) != elf::SHN_UNDEF && symbol.st_info().st_type() == elf::STT_FUNC
+            {
+                let address = symbol.st_value(LE);
+                exported.insert(address);
+                let name = self.dynamic_name(&dynamic, u64::from(symbol.st_name(LE)));
+                if let Some(name) = name.filter(|n| !n.is_empty()) {
+                    graph.names.insert(address, name);
+                }
+            }
+        }
+        for (name, symbol, _) in self.static_symbols() {
+            if symbol.st_info().st_type() == elf::STT_FUNC {
+                graph.names.insert(symbol.st_value(LE), name);
+            }
+        }
+        let loaded: BTreeSet<u64> = load.iter().map(|e| e.address).collect();
+        let entry = self.header.e_entry(LE);
+        starts.extend(graph.names.keys());
+        starts.extend(&loaded);
+        starts.insert(entry);
+
+        let fixed = self.header.e_type(LE) == elf::ET_EXEC;
+        let mut events = Vec::new();
+        for &(address, bytes) in &code {
+            let room = MAX_EVENTS - events.len();
+            let complete = decode::decode(machine, address, bytes, &starts, room, |event, at| {
+                // Only what can matter is kept.
+                let keep = match event {
+                    Event::Reference(to) => wanted.at(to).is_some() || is_code(to),
+                    Event::Immediate(to) => fixed && (wanted.at(to).is_some() || is_code(to)),
+                    Event::Call(_) | Event::Jump(_) => true,
+                };
+                if keep {
+                    events.push((at, event));
+                }
+                keep
+            });
+            if !complete {
+                self.limit("too much code: not every reference was followed");
+            }
+        }
+
+        // A call or jump into a stub is a use of the import behind it.
+        let stubs: BTreeMap<u64, u64> = events
+            .iter()
+            .filter_map(|&(_, e)| match e {
+                Event::Call(to) | Event::Jump(to) => Some(to),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|to| {
+                let offset = self.offset_of(to)?;
+                let bytes = self.data.get(usize::try_from(offset).ok()?..)?;
+                let slot = decode::stub(machine, to, &bytes[..bytes.len().min(32)])?;
+                Some((to, slot))
+            })
+            .collect();
+        for &(_, event) in &events {
+            if let Event::Call(to) = event
+                && !stubs.contains_key(&to)
+                && is_code(to)
+                && starts.len() < MAX_FUNCTIONS
+            {
+                starts.insert(to);
+            }
+        }
+
+        let function_at = |address: u64| -> Option<u64> {
+            let &start = starts.range(..=address).next_back()?;
+            (start >= range_of(&code, address)?).then_some(start)
+        };
+        let mut users: Vec<BTreeSet<u64>> = vec![BTreeSet::new(); targets.len()];
+        let mut pairs = 0;
+        for &(at, event) in &events {
+            let Some(from) = function_at(at) else {
+                continue;
+            };
+            let (to, edge) = match event {
+                Event::Call(to) => (to, true),
+                // A jump inside a function is not a call.
+                Event::Jump(to) => (to, starts.contains(&to) && to != from),
+                Event::Reference(to) | Event::Immediate(to) => (to, false),
+            };
+            let resolved = stubs.get(&to).copied().unwrap_or(to);
+            for &target in wanted.at(resolved).into_iter().flatten() {
+                if pairs == MAX_PAIRS {
+                    self.limit("too many references: not all were followed");
+                    break;
+                }
+                pairs += usize::from(users[target].insert(from));
+            }
+            if edge && !stubs.contains_key(&to) && is_code(to) {
+                graph.calls.entry(from).or_default().insert(to);
+            } else if matches!(event, Event::Reference(_) | Event::Immediate(_))
+                && starts.contains(&to)
+            {
+                graph.address_taken.insert(to);
+            }
+        }
+
+        let has_entry = fixed || dynamic.value(elf::DT_FLAGS_1).unwrap_or(0) & elf::DF_1_PIE.0 != 0;
+        let entry: BTreeSet<u64> = has_entry.then_some(entry).into_iter().collect();
+        let through_pointer = graph.reach(&graph.address_taken);
+        // Listed in the order they are preferred.
+        let roots = [
+            (Root::LoadTime, graph.reach(&loaded)),
+            (Root::Export, graph.reach(&exported)),
+            (Root::Entry, graph.reach(&entry)),
+        ];
+
+        let usages = users
+            .into_iter()
+            .enumerate()
+            .map(|(target, functions)| {
+                // Where each one's path starts; code that runs on load first.
+                let mut ranked: Vec<(u8, u64)> = functions
+                    .iter()
+                    .map(|&address| {
+                        let rank = roots
+                            .iter()
+                            .find(|(_, p)| p.contains_key(&address))
+                            .map_or(3, |(root, _)| *root as u8);
+                        (rank, address)
+                    })
+                    .collect();
+                ranked.sort_unstable();
+                let uses = ranked
+                    .iter()
+                    .take(MAX_USES)
+                    .map(|&(_, address)| {
+                        let reached = roots.iter().find(|(_, p)| p.contains_key(&address));
+                        let pointer = reached.is_none() && through_pointer.contains_key(&address);
+                        let path = match reached {
+                            Some((_, parent)) => graph.path(parent, address),
+                            None if pointer => graph.path(&through_pointer, address),
+                            None => Vec::new(),
+                        };
+                        Use {
+                            function: graph.name(address),
+                            address,
+                            root: reached.map(|(root, _)| *root),
+                            path,
+                            pointer,
+                        }
+                    })
+                    .collect();
+                Usage {
+                    uses,
+                    total: ranked.len(),
+                    from_data: in_data.contains(&target),
+                }
+            })
+            .collect();
+        Trace {
+            usages,
+            limitations: self.limitations.into_iter().collect(),
+        }
+    }
+
+    fn name_length(&self, offset: u64) -> u64 {
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|o| self.data.get(o..))
+            .unwrap_or_default();
+        rest.iter()
+            .take(MAX_STRING_LEN)
+            .position(|&b| b == 0)
+            .unwrap_or(rest.len().min(MAX_STRING_LEN)) as u64
+    }
+}
+
+/// Start of the range holding `address`; `code` is sorted by start.
+fn range_of(code: &[(u64, &[u8])], address: u64) -> Option<u64> {
+    let after = code.partition_point(|&(start, _)| start <= address);
+    let &(start, bytes) = code.get(after.checked_sub(1)?)?;
+    (address - start < bytes.len() as u64).then_some(start)
+}

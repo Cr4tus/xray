@@ -2,7 +2,7 @@
 
 pub mod elf;
 
-use crate::model::Facts;
+use crate::model::{Facts, Target, Trace};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParseError(pub String);
@@ -19,15 +19,24 @@ impl std::error::Error for ParseError {}
 pub trait BinaryParser {
     fn recognises(&self, data: &[u8]) -> bool;
     fn parse(&self, data: &[u8]) -> Result<Facts, ParseError>;
+    /// The users of each target, in the same order.
+    fn trace(&self, data: &[u8], targets: &[Target]) -> Result<Trace, ParseError>;
+}
+
+fn parser(data: &[u8]) -> Result<&'static dyn BinaryParser, ParseError> {
+    let parsers: [&'static dyn BinaryParser; 1] = [&elf::Elf];
+    parsers
+        .into_iter()
+        .find(|p| p.recognises(data))
+        .ok_or_else(|| ParseError("unsupported format (only ELF is read)".into()))
 }
 
 pub fn parse(data: &[u8]) -> Result<Facts, ParseError> {
-    let parsers: [&dyn BinaryParser; 1] = [&elf::Elf];
-    parsers
-        .iter()
-        .find(|p| p.recognises(data))
-        .ok_or_else(|| ParseError("unsupported format (only ELF is read)".into()))?
-        .parse(data)
+    parser(data)?.parse(data)
+}
+
+pub fn trace(data: &[u8], targets: &[Target]) -> Result<Trace, ParseError> {
+    parser(data)?.trace(data, targets)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use crate::diff::{Finding, Report, Status};
 use crate::policy::{KINDS, quote as policy_quote};
-use crate::report::quote;
+use crate::report::{quote, used_by};
 
 /// A file path as a relative or absolute URI reference.
 fn uri(path: &str) -> String {
@@ -65,6 +65,9 @@ fn message(finding: &Finding) -> String {
     }
     if let Some(note) = &finding.note {
         let _ = write!(out, " - {note}");
+    }
+    for line in finding.usage.iter().flat_map(used_by) {
+        let _ = write!(out, "\n{line}");
     }
     out
 }
@@ -142,6 +145,8 @@ mod tests {
             key: "v".into(),
             status,
             fails,
+            places: vec![],
+            usage: None,
         };
         let spot = |new| Blind {
             key: "stripped".into(),

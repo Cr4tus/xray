@@ -47,6 +47,14 @@ build_arch() {
     clang --target="$arch-linux-gnu" -fuse-ld=lld -nostdlib -static -O1 \
         -Wl,-z,now -Wl,-z,noexecstack -o /fixtures/bin/$arch/static/new "$src/static.c"
 
+    build $arch reach old reach.c
+    build $arch reach new reach.c -DNEW
+    build $arch reach-stripped old reach.c -Wl,-s
+    build $arch reach-stripped new reach.c -DNEW -Wl,-s
+    # Calls through the global table, without linkage stubs.
+    build $arch reach-noplt old reach.c -fno-plt
+    build $arch reach-noplt new reach.c -DNEW -fno-plt
+
     build $arch initarray-stripped old initarray.c -Wl,-s
     build $arch initarray-stripped new initarray.c -DNEW -Wl,-s
 
@@ -75,6 +83,14 @@ build_arch() {
 
     build $arch stackprotector old base.c -fstack-protector-all
     build $arch stackprotector new base.c
+
+    mkdir -p /fixtures/bin/$arch/fixed
+    for side in old new; do
+        if [ $side = new ]; then flag=-DNEW; else flag=-DOLD; fi
+        clang --target="$arch-linux-gnu" -fuse-ld=lld -nostdlib -fno-PIE -no-pie -O1 $flag \
+            -Wl,--dynamic-linker=/lib/ld.so -Wl,-z,now -Wl,-z,noexecstack \
+            -o /fixtures/bin/$arch/fixed/$side "$src/fixed.c" "$stub"
+    done
 
     for side in old new; do
         if [ $side = old ]; then pie="-fPIE -pie"; else pie="-fno-PIE -no-pie"; fi

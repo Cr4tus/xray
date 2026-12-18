@@ -3,6 +3,8 @@
 //! Dynamic information is read the way the loader reads it, through the
 //! program headers, so it survives missing section headers.
 
+mod xref;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
@@ -13,6 +15,7 @@ use object::read::elf::{Dyn, FileHeader, ProgramHeader, Rela, SectionHeader, Sym
 
 use super::{BinaryParser, ParseError};
 use crate::model::{BlindSpot, Facts, Hardening, Item, LoadEntry, LoadKind, Pie, Relro, Setting};
+use crate::model::{Target, Trace};
 
 type Header = elf::FileHeader64<LE>;
 type Phdr = elf::ProgramHeader64<LE>;
@@ -58,6 +61,10 @@ impl BinaryParser for Elf {
 
     fn parse(&self, data: &[u8]) -> Result<Facts, ParseError> {
         Reader::new(data)?.read()
+    }
+
+    fn trace(&self, data: &[u8], targets: &[Target]) -> Result<Trace, ParseError> {
+        Ok(Reader::new(data)?.trace(targets))
     }
 }
 

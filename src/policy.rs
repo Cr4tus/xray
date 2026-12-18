@@ -264,6 +264,8 @@ mod tests {
             key: "x".into(),
             status: Status::New,
             fails: false,
+            places: vec![],
+            usage: None,
         };
         let mut report = Report {
             findings: vec![finding(Some("network")), finding(None)],

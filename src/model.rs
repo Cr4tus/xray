@@ -79,6 +79,62 @@ pub struct BlindSpot {
     pub count: u64,
 }
 
+/// Something to find the users of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Import(String),
+    /// File offsets of the strings that hold a value.
+    Strings(Vec<u64>),
+}
+
+/// The kind of function a call path starts from, in order of preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Root {
+    LoadTime,
+    Export,
+    Entry,
+}
+
+impl Root {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LoadTime => "load-time",
+            Self::Export => "export",
+            Self::Entry => "entry point",
+        }
+    }
+}
+
+/// A function that references a target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    pub function: String,
+    pub address: u64,
+    /// Where `path` starts, if direct calls lead from there.
+    pub root: Option<Root>,
+    /// Direct calls ending at `function`.
+    pub path: Vec<String>,
+    /// `path` starts at a function that is only reached through a pointer.
+    pub pointer: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub uses: Vec<Use>,
+    /// How many functions reference it, including those not listed.
+    pub total: usize,
+    /// It is also stored in data, and who reads that is not resolved.
+    pub from_data: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trace {
+    /// One per target, in the order asked.
+    pub usages: Vec<Usage>,
+    /// What could not be followed, in words.
+    pub limitations: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub arch: &'static str,

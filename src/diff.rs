@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::capability::Capabilities;
 use crate::classify::{Class, classify};
-use crate::model::{Facts, Item, LoadEntry, Pie, Relro, Setting};
+use crate::model::{Facts, Item, LoadEntry, Pie, Relro, Setting, Target, Trace, Usage};
 use crate::noise;
 
 /// Whether a policy covers a finding.
@@ -39,6 +39,10 @@ pub struct Finding {
     pub status: Status,
     /// Set by [`crate::policy::apply`].
     pub fails: bool,
+    /// File offsets of every string holding the value.
+    pub places: Vec<u64>,
+    /// Who references it. Set for imports and strings by [`locate`].
+    pub usage: Option<Usage>,
 }
 
 /// Something the comparison could not look into.
@@ -85,6 +89,8 @@ fn finding(kind: &'static str, item: &Item) -> Finding {
         key: identity(kind, &item.value),
         status: Status::New,
         fails: false,
+        places: vec![],
+        usage: None,
     }
 }
 
@@ -134,12 +140,18 @@ fn imports(old: &Facts, new: &Facts, capabilities: &Capabilities, report: &mut R
     }
 }
 
-/// Classified values of a file, keeping the first place each appears.
-fn values(facts: &Facts) -> BTreeMap<(Class, String), &Item> {
-    let mut out = BTreeMap::new();
+/// Strings holding one value beyond this many are not traced.
+const MAX_PLACES: usize = 16;
+
+/// Classified values of a file, with the places each appears.
+fn values(facts: &Facts) -> BTreeMap<(Class, String), Vec<&Item>> {
+    let mut out: BTreeMap<_, Vec<&Item>> = BTreeMap::new();
     for item in &facts.strings {
         for found in classify(&item.value) {
-            out.entry(found).or_insert(item);
+            let places = out.entry(found).or_default();
+            if places.len() < MAX_PLACES {
+                places.push(item);
+            }
         }
     }
     out
@@ -151,7 +163,7 @@ fn strings(old: &Facts, new: &Facts, report: &mut Report) {
         .keys()
         .map(|(class, value)| ((*class, noise::normalise(*class, value).0), value.as_str()))
         .collect();
-    for ((class, value), item) in values(new) {
+    for ((class, value), items) in values(new) {
         if before.contains_key(&(class, value.clone())) {
             continue;
         }
@@ -177,7 +189,11 @@ fn strings(old: &Facts, new: &Facts, report: &mut Report) {
                 old,
             }),
             None => {
-                let mut found = finding(class.label(), item);
+                let Some(&first) = items.first() else {
+                    continue;
+                };
+                let mut found = finding(class.label(), first);
+                found.places = items.iter().map(|i| i.offset).collect();
                 found.key = identity(class.label(), &value);
                 found.value = value;
                 report.findings.push(found);
@@ -232,6 +248,8 @@ fn load(old: &Facts, new: &Facts, report: &mut Report) {
         },
         status: Status::New,
         fails: false,
+        places: vec![],
+        usage: None,
     };
     let mut names: BTreeMap<(&str, Option<&str>), usize> = BTreeMap::new();
     for entry in &old.load {
@@ -270,6 +288,8 @@ fn hardening(old: &Facts, new: &Facts, report: &mut Report) {
             key: value.clone(),
             status: Status::New,
             fails: false,
+            places: vec![],
+            usage: None,
             value,
             section: section.into(),
             offset,
@@ -364,6 +384,49 @@ impl Report {
         self.findings.iter().filter(|f| f.fails).count()
             + self.blind.iter().filter(|b| b.fails).count()
     }
+}
+
+/// Fill in who references each new import and string. `trace` is given what to
+/// look for and answers in the same order.
+pub fn locate<E>(
+    report: &mut Report,
+    trace: impl FnOnce(&[Target]) -> Result<Trace, E>,
+) -> Result<(), E> {
+    let (indexes, targets): (Vec<usize>, Vec<Target>) = report
+        .findings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| match f.kind {
+            "import" => Some((i, Target::Import(f.value.clone()))),
+            _ if Class::from_label(f.kind).is_some() => {
+                Some((i, Target::Strings(f.places.clone())))
+            }
+            _ => None,
+        })
+        .unzip();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let traced = trace(&targets)?;
+    for (index, usage) in indexes.into_iter().zip(traced.usages) {
+        report.findings[index].usage = Some(usage);
+    }
+    for message in traced.limitations {
+        let listed = format!("tracing: {message}");
+        if !report.limitations.contains(&listed) {
+            // What was not followed could hide who uses something.
+            report.blind.push(Blind {
+                key: format!("unread: {listed}"),
+                detail: listed.clone(),
+                new: true,
+                gates: true,
+                status: Status::New,
+                fails: false,
+            });
+            report.limitations.push(listed);
+        }
+    }
+    Ok(())
 }
 
 pub fn diff(old: &Facts, new: &Facts, capabilities: &Capabilities) -> Report {
@@ -560,6 +623,21 @@ mod tests {
             .map(|b| (b.key.as_str(), b.gates))
             .collect();
         assert_eq!(keys, [("runtime-loading", false), ("unread: cut", true)]);
+    }
+
+    #[test]
+    fn what_tracing_could_not_follow_is_reported() {
+        let mut new = facts();
+        new.imports = items(&["system"]);
+        let mut report = run(&facts(), &new);
+        let traced: Result<Trace, ()> = Ok(Trace {
+            usages: vec![crate::model::Usage::default()],
+            limitations: vec!["cut".into()],
+        });
+        locate(&mut report, |_| traced).unwrap();
+        assert!(report.findings[0].usage.is_some());
+        assert_eq!(report.limitations, ["tracing: cut"]);
+        assert!(report.blind[0].gates && report.blind[0].new);
     }
 
     #[test]
