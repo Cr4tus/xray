@@ -44,7 +44,7 @@ In SARIF output, a finding that fails the run has level `error` and the others `
 
 Values are matched without addresses or offsets, with the build noise rules below applied, so an entry keeps working when code moves. Capability names are those in the capability file. With both options, `--fail-on` limits failure to those capabilities.
 
-With `--policy` alone, a blind spot that the old file did not have also fails the run, as does a part of the new file that could not be read. Load-time functions are identified by name, so different code under an accepted name is not noticed. Functions without names are identified only by how many there are.
+With `--policy` alone, a blind spot that the old file did not have also fails the run, as does a part of the new file that could not be read when the old file had no such problem. If both files are too large to read in full, the unread parts are listed but do not fail the run. Load-time functions are identified by name, so different code under an accepted name is not noticed. Functions without names are identified only by how many there are.
 
 ## What it reports
 

@@ -26,6 +26,27 @@ build_arch() {
     build $arch moved old initarray.c
     build $arch moved new initarray.c -DNEW -DPADDING
 
+    build $arch syscall old syscall.c
+    build $arch syscall new syscall.c -DNEW
+    build $arch writable old writable.c
+    build $arch writable new writable.c -DNEW
+
+    # 8 KiB of repeatable pseudo-random bytes, standing in for packed data.
+    awk 'BEGIN { x = 1; for (i = 0; i < 8192; i++) { x = (x * 75 + 74) % 65537; printf "%d,\n", int(x / 256) % 256 } }' >/tmp/$arch.blob
+    mkdir -p /tmp/$arch && mv /tmp/$arch.blob /tmp/$arch/blob.inc
+    build $arch packed old packed.c -I/tmp/$arch
+    build $arch packed new packed.c -I/tmp/$arch -DNEW
+
+    build $arch noheaders old url.c
+    build $arch noheaders new url.c -DNEW -Wl,-z,nosectionheader
+
+    mkdir -p /fixtures/bin/$arch/static
+    clang --target="$arch-linux-gnu" -fuse-ld=lld -nostdlib -fPIE -pie -O1 \
+        -Wl,--dynamic-linker=/lib/ld.so -Wl,-z,now -Wl,-z,noexecstack \
+        -o /fixtures/bin/$arch/static/old "$src/static.c"
+    clang --target="$arch-linux-gnu" -fuse-ld=lld -nostdlib -static -O1 \
+        -Wl,-z,now -Wl,-z,noexecstack -o /fixtures/bin/$arch/static/new "$src/static.c"
+
     build $arch initarray-stripped old initarray.c -Wl,-s
     build $arch initarray-stripped new initarray.c -DNEW -Wl,-s
 

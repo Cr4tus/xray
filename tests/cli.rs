@@ -224,3 +224,38 @@ fn fail_on_limits_failure_to_a_capability() {
     assert_eq!(run(&["--fail-on", "privileges,network"]), Some(1));
     assert_eq!(run(&["--fail-on", "netwrok"]), Some(2));
 }
+
+#[test]
+fn each_blind_spot_is_detected_when_it_appears() {
+    let cases = [
+        ("syscall", "direct-syscall"),
+        ("writable", "writable-code"),
+        ("packed", "high-entropy:.rodata"),
+        ("noheaders", "no-section-headers"),
+        ("static", "static-linking"),
+    ];
+    for arch in ARCHES {
+        for (case, key) in cases {
+            let marked = format!("  {key} (new): ");
+            let out = diff(arch, case, &[]);
+            assert!(out.contains(&marked), "{arch}/{case}: {out}");
+            let (code, out) = gated(arch, case, "", &[]);
+            assert_eq!(code, 1, "{arch}/{case}: {out}");
+            let accept = format!("accept blind-spot \"{key}\" \"reviewed\"\n");
+            let (_, out) = gated(arch, case, &accept, &[]);
+            assert!(out.contains(&format!("  {key} (accepted)")), "{out}");
+        }
+        assert!(!diff(arch, "nochange", &[]).contains("Blind spots"));
+    }
+}
+
+#[test]
+fn strings_are_still_read_without_section_headers() {
+    for arch in ARCHES {
+        let out = diff(arch, "noheaders", &[]);
+        assert!(
+            out.contains("collector.example.net/v1/upload  [(segment)"),
+            "{out}"
+        );
+    }
+}

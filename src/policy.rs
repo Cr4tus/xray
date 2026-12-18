@@ -194,6 +194,7 @@ pub fn suggest(report: &Report) -> String {
 mod tests {
     use super::*;
     use crate::capability::DEFAULT;
+    use crate::diff::{Blind, Finding};
 
     fn parse(text: &str) -> Result<Policy, String> {
         Policy::parse(text, &Capabilities::parse(DEFAULT)?)
@@ -240,6 +241,58 @@ mod tests {
         ] {
             let error = parse(line).unwrap_err();
             assert!(error.starts_with("policy line 1:"), "{line}: {error}");
+        }
+    }
+
+    #[test]
+    fn control_characters_are_escaped() {
+        let value = "a\nb\tc\u{1}d\"e\\";
+        assert_eq!(quote(value), r#""a\nb\tc\u{1}d\"e\\""#);
+        assert_eq!(unquote(&quote(value)), Some((value.into(), "")));
+        assert_eq!(unquote(r#""\q""#), None);
+    }
+
+    #[test]
+    fn what_fails_depends_on_both_options() {
+        let finding = |capability: Option<&str>| Finding {
+            kind: "import",
+            value: "x".into(),
+            section: String::new(),
+            offset: 0,
+            capability: capability.map(str::to_owned),
+            note: None,
+            key: "x".into(),
+            status: Status::New,
+            fails: false,
+        };
+        let mut report = Report {
+            findings: vec![finding(Some("network")), finding(None)],
+            blind: vec![Blind {
+                key: "stripped".into(),
+                detail: String::new(),
+                new: true,
+                gates: true,
+                status: Status::New,
+                fails: false,
+            }],
+            ..Report::default()
+        };
+        let none = Policy::default();
+        let network = ["network".to_owned()];
+        for (policy, fail_on, failures) in [
+            (None, &[][..], 0),
+            (Some(&none), &[][..], 3),
+            (None, &network[..], 1),
+            (Some(&none), &network[..], 1),
+        ] {
+            apply(&mut report, policy, fail_on);
+            assert_eq!(report.failures(), failures);
+        }
+        for (new, gates) in [(false, true), (true, false)] {
+            report.blind[0].new = new;
+            report.blind[0].gates = gates;
+            apply(&mut report, Some(&none), &[]);
+            assert!(!report.blind[0].fails);
         }
     }
 
