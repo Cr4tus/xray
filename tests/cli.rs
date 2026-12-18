@@ -48,7 +48,14 @@ fn each_pair_reports_exactly_what_was_added() {
         ("url", &["url https://collector.example.net/v1/upload"]),
         ("ip", &["ip-address 203.0.113.7"]),
         ("path", &["file-path /etc/ld.so.preload"]),
-        ("env", &["env-var LD_PRELOAD"]),
+        (
+            "env",
+            &[
+                "env-var LD_PRELOAD",
+                "env-var SCAN_MARKER",
+                "env-var WRAPPED_TOKEN",
+            ],
+        ),
         (
             "command",
             &[
@@ -110,6 +117,19 @@ fn the_noise_filter_can_be_turned_off() {
     let out = diff("x86_64", "rebuild", &["--no-noise-filter"]);
     for value in ["__memcpy_chk", "/usr/share/demo-1.3.0/data", "report.c"] {
         assert!(out.contains(value), "{value}: {out}");
+    }
+}
+
+#[test]
+fn a_name_nothing_reads_is_listed_as_noise() {
+    for arch in ARCHES {
+        let out = diff(arch, "env", &["--verbose"]);
+        assert!(
+            out.contains("ENABLE_SESSION  environment-not-read"),
+            "{arch}: {out}"
+        );
+        let raw = diff(arch, "env", &["--no-noise-filter"]);
+        assert!(raw.contains("env-var         ENABLE_SESSION"), "{raw}");
     }
 }
 

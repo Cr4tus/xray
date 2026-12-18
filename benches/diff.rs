@@ -35,7 +35,7 @@ fn benches(c: &mut Criterion) {
         group.bench_function("trace", |b| {
             b.iter_batched(
                 || diff::diff(&before, &after, &table),
-                |mut found| diff::locate(&mut found, |t| parse::trace(black_box(&new), t)),
+                |mut found| diff::locate(&mut found, true, |t| parse::trace(black_box(&new), t)),
                 criterion::BatchSize::PerIteration,
             );
         });

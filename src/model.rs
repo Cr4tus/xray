@@ -125,6 +125,9 @@ pub struct Usage {
     pub total: usize,
     /// It is also stored in data, and who reads that is not resolved.
     pub from_data: bool,
+    /// Whether a function using it, or one that function calls, reads the
+    /// environment. `None` when the file does not let that be judged.
+    pub reads_environment: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

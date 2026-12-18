@@ -123,7 +123,7 @@ pub fn text(report: &Report, verbose: bool) -> String {
         );
     }
     if verbose {
-        let _ = writeln!(out, "\nRemoved as build noise ({}):", report.noise.len());
+        let _ = writeln!(out, "\nRemoved as noise ({}):", report.noise.len());
         for d in &report.noise {
             let _ = write!(out, "  {:<15} {}  {}", d.kind, printable(&d.value), d.rule);
             if let Some(old) = &d.old {
@@ -134,7 +134,7 @@ pub fn text(report: &Report, verbose: bool) -> String {
     } else if !report.noise.is_empty() {
         let _ = writeln!(
             out,
-            "\n{} values removed as build noise (--verbose lists them).",
+            "\n{} values removed as noise (--verbose lists them).",
             report.noise.len()
         );
     }
@@ -375,6 +375,7 @@ mod tests {
             pointer: false,
         };
         let mut usage = Usage {
+            reads_environment: None,
             uses: vec![unreached],
             total: 3,
             from_data: false,

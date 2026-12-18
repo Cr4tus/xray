@@ -122,8 +122,10 @@ fn run(cli: Cli) -> Result<(String, bool), String> {
     let data = read(&new, limit)?;
     let after = parse::parse(&data).map_err(|e| named(&new, e))?;
     let mut result = diff::compare(&before, &after, &table, !no_noise_filter);
-    diff::locate(&mut result, |targets| parse::trace(&data, targets))
-        .map_err(|e| named(&new, e))?;
+    diff::locate(&mut result, !no_noise_filter, |targets| {
+        parse::trace(&data, targets)
+    })
+    .map_err(|e| named(&new, e))?;
     policy::apply(&mut result, policy.as_ref(), &fail_on);
     let output = match format {
         Format::Text => report::text(&result, verbose),

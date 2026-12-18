@@ -22,6 +22,17 @@ const MAX_FUNCTIONS: usize = 1 << 20;
 const MAX_USES: usize = 3;
 /// Function and target pairs remembered in all.
 const MAX_PAIRS: usize = 1 << 20;
+/// Imports through which a program reads or changes its environment.
+const ENVIRONMENT: &[&str] = &[
+    "getenv",
+    "secure_getenv",
+    "setenv",
+    "putenv",
+    "unsetenv",
+    "environ",
+    "__environ",
+    "_environ",
+];
 /// Longest call path followed.
 const MAX_DEPTH: usize = 64;
 
@@ -167,6 +178,17 @@ impl<'a> Reader<'a> {
                 if !lazy.contains(&reloc.kind) && !direct.contains(&reloc.kind) {
                     in_data.insert(target);
                 }
+            }
+        }
+
+        // One target past the asked ones: whoever touches the environment.
+        let environment = targets.len();
+        for (&slot, reloc) in relocations.iter().filter(|(_, r)| r.symbol != 0) {
+            let name = symbols
+                .get(reloc.symbol as usize)
+                .and_then(|(s, _)| self.dynamic_name(&dynamic, u64::from(s.st_name(LE))));
+            if name.is_some_and(|n| ENVIRONMENT.contains(&n.as_str())) {
+                wanted.add(slot, 8, environment);
             }
         }
 
@@ -320,7 +342,7 @@ impl<'a> Reader<'a> {
             let &start = starts.range(..=address).next_back()?;
             (start >= range_of(&code, address)?).then_some(start)
         };
-        let mut users: Vec<BTreeSet<u64>> = vec![BTreeSet::new(); targets.len()];
+        let mut users: Vec<BTreeSet<u64>> = vec![BTreeSet::new(); targets.len() + 1];
         let mut pairs = 0;
         for &(at, event) in &events {
             let Some(from) = function_at(at) else {
@@ -359,6 +381,16 @@ impl<'a> Reader<'a> {
             (Root::Entry, graph.reach(&entry)),
         ];
 
+        let readers = users.pop().unwrap_or_default();
+        // A statically linked file, or one only partly read, cannot be judged.
+        let judged = !dynamic.tags.is_empty() && self.limitations.is_empty();
+        let reads = |f: &u64| {
+            readers.contains(f)
+                || graph
+                    .calls
+                    .get(f)
+                    .is_some_and(|callees| callees.iter().any(|c| readers.contains(c)))
+        };
         let usages = users
             .into_iter()
             .enumerate()
@@ -399,6 +431,7 @@ impl<'a> Reader<'a> {
                     uses,
                     total: ranked.len(),
                     from_data: in_data.contains(&target),
+                    reads_environment: judged.then(|| functions.iter().any(reads)),
                 }
             })
             .collect();

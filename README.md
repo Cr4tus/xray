@@ -73,7 +73,7 @@ With `--policy` alone, a blind spot that the old file did not have also fails th
 - New code that runs on load: `DT_INIT`, `.preinit_array`, `.init_array` and IFUNC resolvers.
 - Blind spots of the new file, marked when the old one did not have them: direct system call instructions, static linking, missing symbols or section headers, writable and executable segments, high-entropy (packed or encrypted) data, and `dlopen` or `dlsym`.
 
-## Build noise
+## Noise
 
 A new value is dropped only by one of these rules, and `--verbose` lists every drop.
 
@@ -85,12 +85,13 @@ A new value is dropped only by one of these rules, and `--verbose` lists every d
 | `build-path` | New source file names, and paths under `/build/`, `/builddir/`, `/usr/src/` and `/rustc/`. |
 | `toolchain-symbol` | Symbols that compilers add, such as `__gmon_start__`. |
 | `libc-alias` | An import that is a fortified or large-file form of an old one, such as `__memcpy_chk` for `memcpy`. |
+| `environment-not-read` | A string shaped like a variable name, unless a function using it, or one it calls directly, uses `getenv`, `setenv`, `environ` and the like. Not applied to static or partly read files. |
 
-These rules can hide a real change. A URL whose only change is a version number in its path is dropped, and so is any new path under `/build/`.
+These rules can hide a real change. A URL whose only change is a version number in its path is dropped, and so is any new path under `/build/`. A name that reaches `getenv` through a table, a pointer or two layers of wrappers is dropped as not read.
 
 ## Limits
 
-- The kind of a string is guessed from its shape. A constant such as `ENABLE_SESSION` is reported as an environment variable name.
+- The kind of a string is guessed from its shape.
 - Strings are ASCII runs of four or more characters in loaded data that is not executable. Strings built at run time, encrypted, UTF-16 or stored in code are not seen. Rust and Go strings are not NUL-terminated, so neighbouring strings can run together.
 - Section headers decide which data is scanned for strings. A file whose headers misdescribe its contents can hide strings.
 - Static binaries have no imports to compare. Direct system calls, `dlsym` targets and packed code are reported as blind spots, not analysed.

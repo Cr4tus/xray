@@ -24,7 +24,7 @@ fuzz_target!(|data: &[u8]| {
     empty.blind.clear();
     empty.limitations.clear();
     let mut found = diff::diff(&empty, &facts, table);
-    let _ = diff::locate(&mut found, |targets| parse::trace(data, targets));
+    let _ = diff::locate(&mut found, true, |targets| parse::trace(data, targets));
     let _ = report::text(&found, true);
     let _ = report::json(&found, true);
     let _ = sarif::sarif(&found, "old", "new");

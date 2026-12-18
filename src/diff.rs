@@ -392,10 +392,29 @@ impl Report {
     }
 }
 
+/// A string shaped like a variable name is kept only if code using it reads
+/// the environment. Each one dropped is listed as noise.
+fn drop_unread_names(report: &mut Report) {
+    let (dropped, kept): (Vec<Finding>, Vec<Finding>) = std::mem::take(&mut report.findings)
+        .into_iter()
+        .partition(|f| {
+            f.kind == Class::EnvVar.label()
+                && f.usage.as_ref().and_then(|u| u.reads_environment) == Some(false)
+        });
+    report.findings = kept;
+    report.noise.extend(dropped.into_iter().map(|f| Dropped {
+        kind: f.kind,
+        value: f.value,
+        rule: noise::NOT_READ,
+        old: None,
+    }));
+}
+
 /// Fill in who references each new import and string. `trace` is given what to
 /// look for and answers in the same order.
 pub fn locate<E>(
     report: &mut Report,
+    filter: bool,
     trace: impl FnOnce(&[Target]) -> Result<Trace, E>,
 ) -> Result<(), E> {
     let (indexes, targets): (Vec<usize>, Vec<Target>) = report
@@ -416,6 +435,9 @@ pub fn locate<E>(
     let traced = trace(&targets)?;
     for (index, usage) in indexes.into_iter().zip(traced.usages) {
         report.findings[index].usage = Some(usage);
+    }
+    if filter {
+        drop_unread_names(report);
     }
     for message in traced.limitations {
         let listed = format!("tracing: {message}");
@@ -646,10 +668,34 @@ mod tests {
             usages: vec![crate::model::Usage::default()],
             limitations: vec!["cut".into()],
         });
-        locate(&mut report, |_| traced).unwrap();
+        locate(&mut report, true, |_| traced).unwrap();
         assert!(report.findings[0].usage.is_some());
         assert_eq!(report.limitations, ["tracing: cut"]);
         assert!(report.blind[0].gates && report.blind[0].new);
+    }
+
+    #[test]
+    fn a_name_nothing_reads_is_dropped_only_when_that_can_be_judged() {
+        let mut new = facts();
+        new.strings = items(&["SOME_NAME"]);
+        for (reads, filter, kept) in [
+            (Some(false), true, 0),
+            (Some(false), false, 1),
+            (Some(true), true, 1),
+            (None, true, 1),
+        ] {
+            let mut report = run(&facts(), &new);
+            let traced: Result<Trace, ()> = Ok(Trace {
+                usages: vec![Usage {
+                    reads_environment: reads,
+                    ..Usage::default()
+                }],
+                limitations: vec![],
+            });
+            locate(&mut report, filter, |_| traced).unwrap();
+            assert_eq!(report.findings.len(), kept, "{reads:?} {filter}");
+            assert_eq!(report.noise.len(), 1 - kept);
+        }
     }
 
     #[test]

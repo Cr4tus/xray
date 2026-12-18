@@ -10,6 +10,7 @@ pub const HASH: &str = "build-hash";
 pub const SOURCE_PATH: &str = "build-path";
 pub const RUNTIME: &str = "toolchain-symbol";
 pub const ALIAS: &str = "libc-alias";
+pub const NOT_READ: &str = "environment-not-read";
 
 /// Symbols that compilers and linkers add on their own.
 const RUNTIME_SYMBOLS: &[&str] = &[
