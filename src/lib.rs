@@ -6,5 +6,6 @@ pub mod noise;
 pub mod parse;
 pub mod policy;
 pub mod report;
+pub mod sarif;
 #[cfg(test)]
 mod stability;

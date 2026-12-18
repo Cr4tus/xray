@@ -11,6 +11,7 @@ Status: milestone 2. ELF only, x86-64 and AArch64.
 ```sh
 cargo run --release -- diff old.so new.so
 cargo run --release -- diff old.so new.so --format json
+cargo run --release -- diff old.so new.so --format sarif
 cargo run --release -- diff old.so new.so --verbose   # also list what was removed as noise
 ```
 
@@ -38,6 +39,8 @@ expect url "https://updates.example.com/v1/check"
 # Reviewed findings. A reason is required.
 accept load-time-code "init_array setup" "registers the codec"
 ```
+
+In SARIF output, a finding that fails the run has level `error` and the others `note`. Covered findings are marked as suppressed. The level is not a judgement of risk.
 
 Values are matched without addresses or offsets, with the build noise rules below applied, so an entry keeps working when code moves. Capability names are those in the capability file. With both options, `--fail-on` limits failure to those capabilities.
 
@@ -91,13 +94,13 @@ PODMAN=podman tests/fixtures/build.sh   # only after changing a fixture source
 
 The tests also cut and corrupt fixture files and require that parsing returns without panicking.
 
-Fuzz targets for the ELF parser, the string classifier and the capability file are in `fuzz/`. They need a nightly toolchain and `cargo-fuzz`:
+Fuzz targets for the ELF parser, the string classifier, the capability file and the policy file are in `fuzz/`. They need a nightly toolchain and `cargo-fuzz`:
 
 ```sh
 cargo +nightly fuzz run elf -- -max_total_time=60
 ```
 
-The last run, on 18 December 2026, found no crash: about 260,000 inputs for the parser, 1.3 million for the classifier and 980,000 for the capability file, in under two minutes. That is a short run.
+The last runs, on 18 December 2026, found no crash: about 75,000 inputs for the parser, 2.4 million for the policy file, 900,000 for the classifier and 840,000 for the capability file. These are short runs.
 
 ## License
 

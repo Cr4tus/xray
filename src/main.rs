@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use xray::capability::{self, Capabilities};
 use xray::policy::{self, Policy};
-use xray::{diff, parse, report};
+use xray::{diff, parse, report, sarif};
 
 const MAX_SETTINGS_FILE: u64 = 1 << 20;
 
@@ -50,6 +50,7 @@ enum Command {
 enum Format {
     Text,
     Json,
+    Sarif,
     /// `accept` lines for whatever fails, with reasons to fill in.
     Accept,
 }
@@ -120,6 +121,7 @@ fn run(cli: Cli) -> Result<(String, bool), String> {
         Format::Text => report::text(&result, verbose),
         Format::Json => report::json(&result, verbose) + "\n",
         Format::Accept => policy::suggest(&result),
+        Format::Sarif => sarif::sarif(&result, &old.to_string_lossy(), &new.to_string_lossy()),
     };
     Ok((output, result.failures() > 0))
 }
