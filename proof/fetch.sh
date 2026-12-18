@@ -19,5 +19,5 @@ for release in 3.20:old 3.22:new; do
         done'
 done
 $podman run --rm -v "$PWD:/src:ro" -v xray-work:/w docker.io/library/rust:1-slim-bookworm sh -c '
-    mkdir /build && cp -r /src/Cargo.toml /src/Cargo.lock /src/src /src/data /build/
+    mkdir /build && cp -r /src/Cargo.toml /src/Cargo.lock /src/src /src/data /src/benches /build/
     cd /build && cargo build --quiet --release && mkdir -p /w/bin && cp target/release/xray /w/bin/'
