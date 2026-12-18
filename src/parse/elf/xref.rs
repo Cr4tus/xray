@@ -18,7 +18,6 @@ use decode::{Event, Machine};
 
 const MAX_EVENTS: usize = 1 << 22;
 const MAX_FUNCTIONS: usize = 1 << 20;
-const MAX_POINTERS: usize = 1 << 20;
 /// Functions listed for one finding; the rest are counted.
 const MAX_USES: usize = 3;
 /// Function and target pairs remembered in all.
@@ -196,12 +195,26 @@ impl<'a> Reader<'a> {
         let is_code = |address: u64| range_of(&code, address).is_some();
 
         let mut graph = Graph::default();
-        // Data words that point at something wanted, or at code.
-        let mut pointers: Vec<(u64, u64)> = relocations
+        let init_slots: BTreeSet<u64> = load
             .iter()
-            .filter(|(_, r)| r.symbol == 0)
-            .map(|(&slot, r)| (slot, r.addend as u64))
+            .filter_map(|e| self.address_of(e.offset))
             .collect();
+        // A data word matters if it points at something wanted or at code; the
+        // rest are not kept, so large files stay within the limits.
+        let mut follow = |slot: u64, value: u64| {
+            if init_slots.contains(&slot) {
+            } else if let Some(found) = wanted.at(value).cloned() {
+                for target in found {
+                    wanted.add(slot, 8, target);
+                    in_data.insert(target);
+                }
+            } else if is_code(value) && graph.address_taken.len() < MAX_FUNCTIONS {
+                graph.address_taken.insert(value);
+            }
+        };
+        for (&slot, reloc) in relocations.iter().filter(|(_, r)| r.symbol == 0) {
+            follow(slot, reloc.addend as u64);
+        }
         for (start, size, name) in self.loaded_ranges(false) {
             // Tables the loader reads are not pointers the program follows.
             if [
@@ -224,35 +237,10 @@ impl<'a> Reader<'a> {
                 continue;
             };
             let skip = (address.wrapping_neg() % 8) as usize;
-            for (i, word) in bytes
-                .get(skip..)
-                .unwrap_or_default()
-                .chunks_exact(8)
-                .enumerate()
-            {
-                if pointers.len() >= MAX_POINTERS {
-                    self.limit("too many data pointers: some were not followed");
-                    break;
-                }
+            let words = bytes.get(skip..).unwrap_or_default().chunks_exact(8);
+            for (i, word) in words.enumerate() {
                 let value = word.try_into().map_or(0, u64::from_le_bytes);
-                pointers.push((address.wrapping_add((skip + i * 8) as u64), value));
-            }
-        }
-        let init_slots: BTreeSet<u64> = load
-            .iter()
-            .filter_map(|e| self.address_of(e.offset))
-            .collect();
-        for &(slot, value) in &pointers {
-            if init_slots.contains(&slot) {
-                continue;
-            }
-            if let Some(found) = wanted.at(value).cloned() {
-                for target in found {
-                    wanted.add(slot, 8, target);
-                    in_data.insert(target);
-                }
-            } else if is_code(value) {
-                graph.address_taken.insert(value);
+                follow(address.wrapping_add((skip + i * 8) as u64), value);
             }
         }
 
