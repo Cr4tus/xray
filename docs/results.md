@@ -26,24 +26,25 @@ malcontent is release v1.28.5. "Added" counts behaviours it reports as added.
 | Library | xray | without noise removal | malcontent added (default) | malcontent added (all levels) | of those: reported / old text / missed |
 | --- | --- | --- | --- | --- | --- |
 | libarchive.so.13 | 6 | 6 | 1 | 2 | 2 / 0 / 0 |
-| libcrypto.so.3 | 62 | 62 | 1 | 1 | 0 / 1 / 0 |
+| libcrypto.so.3 | 7 | 62 | 1 | 1 | 0 / 1 / 0 |
 | libcurl.so.4 | 0 | 0 | 1 | 1 | 0 / 1 / 0 |
-| libexpat.so.1 | 4 | 4 | 0 | 0 | 0 / 0 / 0 |
+| libexpat.so.1 | 2 | 4 | 0 | 0 | 0 / 0 / 0 |
 | libnghttp2.so.14 | 0 | 0 | 0 | 0 | 0 / 0 / 0 |
 | libpcre2-8.so.0 | 0 | 0 | 0 | 0 | 0 / 0 / 0 |
 | libpng16.so.16 | 0 | 0 | 0 | 0 | 0 / 0 / 0 |
-| libsqlite3.so.0 | 5 | 5 | 1 | 1 | 0 / 0 / 1 |
-| libssl.so.3 | 24 | 24 | 2 | 2 | 1 / 0 / 1 |
+| libsqlite3.so.0 | 3 | 5 | 1 | 1 | 0 / 0 / 1 |
+| libssl.so.3 | 21 | 24 | 2 | 2 | 1 / 0 / 1 |
 | libxml2.so.2 | 3 | 3 | 0 | 0 | 0 / 0 / 0 |
 | libz.so.1 | 0 | 0 | 0 | 0 | 0 / 0 / 0 |
 | libzstd.so.1 | 1 | 1 | 0 | 0 | 0 / 0 / 0 |
-| **Total** | 105 | 105 | 6 | 7 | 3 / 2 / 2 |
+| **Total** | 43 | 105 | 6 | 7 | 3 / 2 / 2 |
 
 What the numbers say:
 
-- **xray is much louder than malcontent**: 105 findings against 7 added behaviours.
-- **64 of the 105 are guessed environment variable names.** Many are constants such as `OSSL_USER_NOTICE_SYNTAX`. This is the main source of noise. The other 41 are 35 imports, 5 file paths and 1 runpath, and not all of those are meaningful either: two of the paths in libcrypto are short random-looking runs (`/axu`, `/TmZ.`).
-- **The noise removal rules removed nothing on these pairs.** The counts with and without them are identical. They are only shown to work on the test fixtures.
+- **xray is still much louder than malcontent**: 43 findings against 7 added behaviours.
+- **Noise removal takes 105 findings down to 43.** All 62 it drops are by one rule, `environment-not-read`: strings shaped like variable names whose users never read the environment. They are constants such as `OSSL_USER_NOTICE_SYNTAX`. The rules about versions, dates, hashes, build paths and symbol aliases removed nothing here.
+- **That rule was written after looking at these twelve pairs**, so 43 is not an independent measurement of how quiet it is.
+- The 43 are 35 imports, 5 file paths, 2 variable names and 1 runpath. Not all are meaningful: two of the paths in libcrypto are short random-looking runs (`/axu`, `/TmZ.`), and one of the two names (`PBMAC1_PBKDF2_HMAC`) is a constant in a function that also reads the environment.
 
 ### What malcontent found and xray did not
 
@@ -97,12 +98,12 @@ Recorded before any optimisation. rustc 1.100.1, `cargo bench`, ten samples.
 
 | Library (new file) | Findings | Parse | Diff | Trace users |
 | --- | --- | --- | --- | --- |
-| libcrypto 3 (Alpine 3.20 to 3.22) | 62 | 11.1 ms | 15.6 ms | 41.8 ms |
-| libLLVM, 161 MB (LLVM 18 to 20) | 3759 | 268 ms | 437 ms | 1.65 s |
+| libcrypto 3 (Alpine 3.20 to 3.22) | 7 | 11.1 ms | 15.6 ms | 41.8 ms |
+| libLLVM, 161 MB (LLVM 18 to 20) | 806 | 268 ms | 437 ms | 1.65 s |
 
-The whole command on the LLVM pair took 2.7 s and 403 MB of memory.
+The whole command on the LLVM pair took 2.8 s and 403 MB of memory. The diff column times the comparison before unread variable names are dropped, which happens after tracing.
 
-A [flame graph](flamegraph.svg) of that run has about 2,800 samples at 997 Hz. The largest shares of self time are decoding AArch64 while tracing (17% in xray's own loop and 12% in the decoder), parsing (15%), the rest of tracing (8%) and one ordered-map lookup (6%).
+A [flame graph](flamegraph.svg) of that run, recorded before the rule about variable names was added, has about 2,800 samples at 997 Hz. The largest shares of self time are decoding AArch64 while tracing (17% in xray's own loop and 12% in the decoder), parsing (15%), the rest of tracing (8%) and one ordered-map lookup (6%).
 
 Running the profiler needed `kernel.perf_event_paranoid` lowered to 1 in the VM for the recording, and a container with `PERFMON`, `SYS_ADMIN` and SELinux labelling off.
 

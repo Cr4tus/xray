@@ -8,7 +8,7 @@ Status: milestone 3. ELF only, x86-64 and AArch64.
 
 ## Measured
 
-On twelve ordinary library updates, xray reported 105 new facts where malcontent reported 7 added behaviours. 64 of the 105 are guessed environment variable names, and the noise removal rules removed nothing. For the xz 5.6.1 backdoor, xray shows four neutral facts, including the two IFUNC resolvers the backdoor relies on, while malcontent's signatures flag it as critical. Full tables, the method and the timings are in [`docs/results.md`](docs/results.md).
+On twelve ordinary library updates, xray reported 43 new facts where malcontent reported 7 added behaviours. Without noise removal it reported 105; all of the difference comes from dropping variable names that nothing reads, a rule written after looking at these same pairs. For the xz 5.6.1 backdoor, xray shows four neutral facts, including the two IFUNC resolvers the backdoor relies on, while malcontent's signatures flag it as critical. Full tables, the method and the timings are in [`docs/results.md`](docs/results.md).
 
 ## Use
 
