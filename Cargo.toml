@@ -1,0 +1,11 @@
+[package]
+name = "xray"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Compare two versions of a native binary and list what the new one added"
+publish = false
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+object = { version = "0.41.1", default-features = false, features = ["read", "elf", "std"] }

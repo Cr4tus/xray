@@ -1,0 +1,219 @@
+//! Text and JSON output. Values come from untrusted files and are escaped.
+
+use std::fmt::Write;
+
+use crate::diff::Report;
+
+const EMPTY: &str =
+    "No new facts found among those xray compares. That is not a verdict on the new file.";
+
+/// Make control and bidirectional-formatting characters visible.
+pub fn printable(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                c.escape_unicode().to_string()
+            } else {
+                c.into()
+            }
+        })
+        .collect()
+}
+
+pub fn text(report: &Report, verbose: bool) -> String {
+    let mut out = String::new();
+    // Writing to a String cannot fail, so the results are ignored.
+    if !report.gained.is_empty() {
+        out.push_str("Capabilities gained:\n");
+        for (name, symbols) in &report.gained {
+            let symbols: Vec<String> = symbols.iter().map(|s| printable(s)).collect();
+            let _ = writeln!(out, "  {}: {}", printable(name), symbols.join(", "));
+        }
+        out.push('\n');
+    }
+    if report.findings.is_empty() {
+        let _ = writeln!(out, "{EMPTY}");
+    } else {
+        let _ = writeln!(out, "New in the second file ({}):", report.findings.len());
+        for f in &report.findings {
+            let _ = write!(
+                out,
+                "  {:<15} {}  [{} @ {:#x}]",
+                f.kind,
+                printable(&f.value),
+                printable(&f.section),
+                f.offset
+            );
+            if let Some(capability) = &f.capability {
+                let _ = write!(out, " ({})", printable(capability));
+            }
+            if let Some(note) = &f.note {
+                let _ = write!(out, " - {note}");
+            }
+            out.push('\n');
+        }
+    }
+    if verbose {
+        let _ = writeln!(out, "\nRemoved as build noise ({}):", report.noise.len());
+        for d in &report.noise {
+            let _ = write!(out, "  {:<15} {}  {}", d.kind, printable(&d.value), d.rule);
+            if let Some(old) = &d.old {
+                let _ = write!(out, " (old: {})", printable(old));
+            }
+            out.push('\n');
+        }
+    } else if !report.noise.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{} values removed as build noise (--verbose lists them).",
+            report.noise.len()
+        );
+    }
+    if !report.limitations.is_empty() {
+        out.push_str("\nCould not see:\n");
+        for l in &report.limitations {
+            let _ = writeln!(out, "  {l}");
+        }
+    }
+    out
+}
+
+fn quote(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn optional(value: Option<&String>) -> String {
+    value.map_or_else(|| "null".into(), |v| quote(v))
+}
+
+fn array(items: impl Iterator<Item = String>) -> String {
+    format!("[{}]", items.collect::<Vec<_>>().join(","))
+}
+
+/// One JSON object. `noise` is listed only with `verbose`; its count always is.
+pub fn json(report: &Report, verbose: bool) -> String {
+    let findings = array(report.findings.iter().map(|f| {
+        format!(
+            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{}}}",
+            quote(f.kind),
+            quote(&f.value),
+            quote(&f.section),
+            f.offset,
+            optional(f.capability.as_ref()),
+            optional(f.note.as_ref()),
+        )
+    }));
+    let gained: Vec<String> = report
+        .gained
+        .iter()
+        .map(|(name, symbols)| {
+            format!(
+                "{}:{}",
+                quote(name),
+                array(symbols.iter().map(|s| quote(s)))
+            )
+        })
+        .collect();
+    let mut out = format!(
+        "{{\"findings\":{findings},\"capabilities_gained\":{{{}}},\"noise_count\":{}",
+        gained.join(","),
+        report.noise.len()
+    );
+    if verbose {
+        let noise = array(report.noise.iter().map(|d| {
+            format!(
+                "{{\"kind\":{},\"value\":{},\"rule\":{},\"old\":{}}}",
+                quote(d.kind),
+                quote(&d.value),
+                quote(d.rule),
+                optional(d.old.as_ref()),
+            )
+        }));
+        let _ = write!(out, ",\"noise\":{noise}");
+    }
+    let limitations = array(report.limitations.iter().map(|l| quote(l)));
+    let _ = write!(out, ",\"limitations\":{limitations}}}");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hostile_values_are_escaped() {
+        assert_eq!(printable("a\x1b[2J\u{202e}b"), "a\\u{1b}[2J\\u{202e}b");
+        assert_eq!(quote("a\"\\\n\x01"), "\"a\\\"\\\\\\n\\u0001\"");
+    }
+
+    #[test]
+    fn an_empty_report_gives_no_verdict() {
+        let out = text(&Report::default(), false).to_lowercase();
+        assert!(!out.contains("safe") && !out.contains("clean"), "{out}");
+    }
+
+    #[test]
+    fn every_part_of_a_report_is_printed() {
+        let mut report = Report::default();
+        report.findings.push(crate::diff::Finding {
+            kind: "import",
+            value: "connect".into(),
+            section: ".dynsym".into(),
+            offset: 16,
+            capability: Some("network".into()),
+            note: None,
+        });
+        report
+            .gained
+            .insert("network".into(), vec!["connect".into()]);
+        report.noise.push(crate::diff::Dropped {
+            kind: "import",
+            value: "open64".into(),
+            rule: "libc-alias",
+            old: Some("open".into()),
+        });
+        report.limitations.push("stripped".into());
+
+        let short = text(&report, false);
+        for part in [
+            "Capabilities gained:\n  network: connect",
+            "New in the second file (1):",
+            "[.dynsym @ 0x10] (network)",
+            "1 values removed",
+            "Could not see:\n  stripped",
+        ] {
+            assert!(short.contains(part), "{part}: {short}");
+        }
+        assert!(!short.contains("open64") && !short.contains(EMPTY));
+        assert!(text(&report, true).contains("open64  libc-alias (old: open)"));
+
+        let long = json(&report, true);
+        for part in [
+            "\"capability\":\"network\",\"note\":null",
+            "\"capabilities_gained\":{\"network\":[\"connect\"]}",
+            "\"noise_count\":1",
+            "\"old\":\"open\"",
+            "\"limitations\":[\"stripped\"]",
+        ] {
+            assert!(long.contains(part), "{part}: {long}");
+        }
+        assert!(!json(&report, false).contains("open64"));
+        assert_eq!(quote("a b"), "\"a b\"");
+    }
+}

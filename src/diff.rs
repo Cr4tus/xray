@@ -1,0 +1,422 @@
+//! What the new file has that the old one did not.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::capability::Capabilities;
+use crate::classify::{Class, classify};
+use crate::model::{Facts, Item, LoadEntry, Pie, Relro, Setting};
+use crate::noise;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub kind: &'static str,
+    pub value: String,
+    pub section: String,
+    pub offset: u64,
+    pub capability: Option<String>,
+    pub note: Option<String>,
+}
+
+/// A value that is new byte for byte but was judged to be build noise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub kind: &'static str,
+    pub value: String,
+    pub rule: &'static str,
+    pub old: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub findings: Vec<Finding>,
+    /// Capabilities the old file had no import for.
+    pub gained: BTreeMap<String, Vec<String>>,
+    pub noise: Vec<Dropped>,
+    pub limitations: Vec<String>,
+}
+
+fn finding(kind: &'static str, item: &Item) -> Finding {
+    Finding {
+        kind,
+        value: item.value.clone(),
+        section: item.section.clone(),
+        offset: item.offset,
+        capability: None,
+        note: None,
+    }
+}
+
+fn imports(old: &Facts, new: &Facts, capabilities: &Capabilities, report: &mut Report) {
+    let exact: BTreeSet<&str> = old.imports.iter().map(|i| i.value.as_str()).collect();
+    let plain: BTreeMap<&str, &str> = old
+        .imports
+        .iter()
+        .map(|i| (noise::canonical_symbol(&i.value), i.value.as_str()))
+        .collect();
+    let had: BTreeSet<&str> = plain.keys().filter_map(|n| capabilities.of(n)).collect();
+    let mut seen = BTreeSet::new();
+    for item in &new.imports {
+        let name = item.value.as_str();
+        if exact.contains(name) || !seen.insert(name) {
+            continue;
+        }
+        let canonical = noise::canonical_symbol(name);
+        let rule = if noise::is_runtime_symbol(name) {
+            Some((noise::RUNTIME, None))
+        } else {
+            plain
+                .get(canonical)
+                .map(|&o| (noise::ALIAS, Some(o.to_owned())))
+        };
+        if let Some((rule, old)) = rule {
+            report.noise.push(Dropped {
+                kind: "import",
+                value: item.value.clone(),
+                rule,
+                old,
+            });
+            continue;
+        }
+        let mut found = finding("import", item);
+        if let Some(capability) = capabilities.of(canonical) {
+            found.capability = Some(capability.into());
+            if !had.contains(capability) {
+                report
+                    .gained
+                    .entry(capability.into())
+                    .or_default()
+                    .push(item.value.clone());
+            }
+        }
+        report.findings.push(found);
+    }
+}
+
+/// Classified values of a file, keeping the first place each appears.
+fn values(facts: &Facts) -> BTreeMap<(Class, String), &Item> {
+    let mut out = BTreeMap::new();
+    for item in &facts.strings {
+        for found in classify(&item.value) {
+            out.entry(found).or_insert(item);
+        }
+    }
+    out
+}
+
+fn strings(old: &Facts, new: &Facts, report: &mut Report) {
+    let before = values(old);
+    let masked: BTreeMap<(Class, String), &str> = before
+        .keys()
+        .map(|(class, value)| ((*class, noise::normalise(*class, value).0), value.as_str()))
+        .collect();
+    for ((class, value), item) in values(new) {
+        if before.contains_key(&(class, value.clone())) {
+            continue;
+        }
+        let (normal, mut rules) = noise::normalise(class, &value);
+        let twin = masked.get(&(class, normal)).copied();
+        if let Some(old) = twin {
+            // The mask may have applied to the old value only.
+            if rules.is_empty() {
+                rules = noise::normalise(class, old).1;
+            }
+        }
+        let rule = if class == Class::Path && noise::is_build_path(&value) {
+            Some((noise::SOURCE_PATH, None))
+        } else {
+            twin.zip(rules.first().copied())
+                .map(|(old, rule)| (rule, Some(old.to_owned())))
+        };
+        match rule {
+            Some((rule, old)) => report.noise.push(Dropped {
+                kind: class.label(),
+                value,
+                rule,
+                old,
+            }),
+            None => {
+                let mut found = finding(class.label(), item);
+                found.value = value;
+                report.findings.push(found);
+            }
+        }
+    }
+}
+
+/// Report items of `new` that `old` lacks.
+fn added(kind: &'static str, old: &[Item], new: &[Item], note: &str, report: &mut Report) {
+    let had: BTreeSet<&str> = old.iter().map(|i| i.value.as_str()).collect();
+    for item in new {
+        if !had.contains(item.value.as_str()) {
+            let mut found = finding(kind, item);
+            found.note = (!note.is_empty()).then(|| note.into());
+            report.findings.push(found);
+        }
+    }
+}
+
+/// Named entries are matched by name. Unnamed ones have no identity that
+/// survives a rebuild, so only a rise in their number is reported.
+fn load(old: &Facts, new: &Facts, report: &mut Report) {
+    let describe = |entry: &LoadEntry, note: Option<String>| Finding {
+        kind: "load-time-code",
+        value: match &entry.name {
+            Some(name) => format!("{} {name} at {:#x}", entry.kind.label(), entry.address),
+            None => format!(
+                "{} unnamed function at {:#x}",
+                entry.kind.label(),
+                entry.address
+            ),
+        },
+        section: entry.section.clone(),
+        offset: entry.offset,
+        capability: None,
+        note,
+    };
+    let mut names: BTreeMap<(&str, Option<&str>), usize> = BTreeMap::new();
+    for entry in &old.load {
+        *names
+            .entry((entry.kind.label(), entry.name.as_deref()))
+            .or_default() += 1;
+    }
+    let mut unnamed: BTreeMap<&str, Vec<&LoadEntry>> = BTreeMap::new();
+    for entry in &new.load {
+        let key = (entry.kind.label(), entry.name.as_deref());
+        match names.get_mut(&key) {
+            Some(left) if *left > 0 && entry.name.is_some() => *left -= 1,
+            _ if entry.name.is_some() => report.findings.push(describe(entry, None)),
+            _ => unnamed.entry(entry.kind.label()).or_default().push(entry),
+        }
+    }
+    for (label, entries) in unnamed {
+        let before = names.get(&(label, None)).copied().unwrap_or(0);
+        if entries.len() > before {
+            let note = format!(
+                "{before} unnamed before, {} now; which are new cannot be told",
+                entries.len()
+            );
+            for entry in entries {
+                report.findings.push(describe(entry, Some(note.clone())));
+            }
+        }
+    }
+}
+
+fn hardening(old: &Facts, new: &Facts, report: &mut Report) {
+    let (a, b) = (&old.hardening, &new.hardening);
+    let mut lost = |value: String, section: &str, offset| {
+        report.findings.push(Finding {
+            kind: "hardening",
+            value,
+            section: section.into(),
+            offset,
+            capability: None,
+            // Offset 0 with no section to point at: the thing is absent.
+            note: None,
+        });
+    };
+    if a.pie.state == Pie::Pie && b.pie.state == Pie::NoPie {
+        lost("PIE lost".into(), &b.pie.section, b.pie.offset);
+    }
+    if b.relro.state < a.relro.state {
+        let name = |r| match r {
+            Relro::None => "none",
+            Relro::Partial => "partial",
+            Relro::Full => "full",
+        };
+        let value = format!("RELRO {} -> {}", name(a.relro.state), name(b.relro.state));
+        lost(value, &b.relro.section, b.relro.offset);
+    }
+    let flags: [(&str, &Setting<bool>, &Setting<bool>); 3] = [
+        ("BIND_NOW lost", &a.bind_now, &b.bind_now),
+        ("non-executable stack lost", &a.nx_stack, &b.nx_stack),
+        (
+            "stack protector lost",
+            &a.stack_protector,
+            &b.stack_protector,
+        ),
+    ];
+    for (value, was, now) in flags {
+        if was.state && !now.state {
+            lost(value.into(), &now.section, now.offset);
+        }
+    }
+}
+
+pub fn diff(old: &Facts, new: &Facts, capabilities: &Capabilities) -> Report {
+    let mut report = Report::default();
+    if old.arch != new.arch {
+        report.limitations.push(format!(
+            "the files are for different architectures ({} and {})",
+            old.arch, new.arch
+        ));
+    }
+    imports(old, new, capabilities, &mut report);
+    added("library", &old.needed, &new.needed, "", &mut report);
+    added("rpath", &old.rpath, &new.rpath, "", &mut report);
+    added("runpath", &old.runpath, &new.runpath, "", &mut report);
+    added(
+        "rpath-removed",
+        &new.rpath,
+        &old.rpath,
+        "offset is in the old file",
+        &mut report,
+    );
+    added(
+        "runpath-removed",
+        &new.runpath,
+        &old.runpath,
+        "offset is in the old file",
+        &mut report,
+    );
+    hardening(old, new, &mut report);
+    load(old, new, &mut report);
+    strings(old, new, &mut report);
+    for (side, facts) in [("old", old), ("new", new)] {
+        let listed = facts.limitations.iter().map(|l| format!("{side}: {l}"));
+        report.limitations.extend(listed);
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::DEFAULT;
+    use crate::model::{Hardening, LoadKind};
+
+    fn item(value: &str) -> Item {
+        Item {
+            value: value.into(),
+            section: ".s".into(),
+            offset: 1,
+        }
+    }
+
+    fn items(values: &[&str]) -> Vec<Item> {
+        values.iter().map(|v| item(v)).collect()
+    }
+
+    fn set<T>(state: T) -> Setting<T> {
+        Setting {
+            state,
+            section: ".s".into(),
+            offset: 1,
+        }
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            arch: "x86-64",
+            imports: vec![],
+            needed: vec![],
+            rpath: vec![],
+            runpath: vec![],
+            strings: vec![],
+            load: vec![],
+            hardening: Hardening {
+                pie: set(Pie::Pie),
+                relro: set(Relro::Full),
+                bind_now: set(true),
+                nx_stack: set(true),
+                stack_protector: set(true),
+            },
+            limitations: vec![],
+        }
+    }
+
+    fn run(old: &Facts, new: &Facts) -> Report {
+        let table = Capabilities::parse(DEFAULT).unwrap();
+        diff(old, new, &table)
+    }
+
+    fn values(report: &Report) -> Vec<&str> {
+        report.findings.iter().map(|f| f.value.as_str()).collect()
+    }
+
+    fn entry(name: Option<&str>, address: u64) -> LoadEntry {
+        LoadEntry {
+            kind: LoadKind::InitArray,
+            name: name.map(str::to_owned),
+            address,
+            section: ".init_array".into(),
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn a_capability_already_held_is_not_gained() {
+        let (mut old, mut new) = (facts(), facts());
+        old.imports = items(&["socket"]);
+        new.imports = items(&["socket", "connect", "connect", "__gmon_start__"]);
+        let report = run(&old, &new);
+        assert_eq!(values(&report), ["connect"]);
+        assert_eq!(report.findings[0].capability.as_deref(), Some("network"));
+        assert!(report.gained.is_empty());
+        assert_eq!(report.noise[0].rule, noise::RUNTIME);
+    }
+
+    #[test]
+    fn additions_and_search_path_removals() {
+        let (mut old, mut new) = (facts(), facts());
+        old.needed = items(&["libc.so.6"]);
+        new.needed = items(&["libc.so.6", "libz.so.1"]);
+        old.rpath = items(&["/gone"]);
+        new.runpath = items(&["/added"]);
+        let report = run(&old, &new);
+        let kinds: Vec<_> = report
+            .findings
+            .iter()
+            .map(|f| (f.kind, f.value.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("library", "libz.so.1"),
+                ("runpath", "/added"),
+                ("rpath-removed", "/gone")
+            ]
+        );
+        assert!(report.findings[0].note.is_none() && report.findings[2].note.is_some());
+    }
+
+    #[test]
+    fn only_lost_hardening_is_reported() {
+        let mut weak = facts();
+        weak.hardening = Hardening {
+            pie: set(Pie::NoPie),
+            relro: set(Relro::None),
+            bind_now: set(false),
+            nx_stack: set(false),
+            stack_protector: set(false),
+        };
+        assert_eq!(run(&facts(), &weak).findings.len(), 5);
+        assert!(run(&weak, &facts()).findings.is_empty());
+        assert!(run(&weak, &weak).findings.is_empty());
+    }
+
+    #[test]
+    fn load_entries_match_by_name_or_by_count() {
+        let (mut old, mut new) = (facts(), facts());
+        old.load = vec![entry(Some("a"), 1), entry(None, 2)];
+        // Everything moved; nothing was added.
+        new.load = vec![entry(Some("a"), 9), entry(None, 8)];
+        assert!(run(&old, &new).findings.is_empty());
+        // A second copy of a known name is new code.
+        new.load.push(entry(Some("a"), 10));
+        assert_eq!(values(&run(&old, &new)), ["init_array a at 0xa"]);
+        // Fewer unnamed entries is not an addition.
+        new.load = vec![entry(Some("b"), 1)];
+        assert_eq!(values(&run(&old, &new)), ["init_array b at 0x1"]);
+    }
+
+    #[test]
+    fn architectures_and_limitations_are_stated() {
+        let (mut old, mut new) = (facts(), facts());
+        old.limitations = vec!["x".into()];
+        new.arch = "aarch64";
+        let report = run(&old, &new);
+        assert_eq!(report.limitations.len(), 2);
+        assert_eq!(report.limitations[1], "old: x");
+    }
+}

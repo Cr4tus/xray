@@ -1,0 +1,8 @@
+# capability: imported symbols that give it. Extra lines for a name add to it.
+network: socket socketpair connect bind listen accept accept4 send sendto sendmsg recv recvfrom recvmsg getaddrinfo gethostbyname inet_pton setsockopt
+process-execution: execl execle execlp execv execve execveat execvp execvpe fexecve fork vfork clone clone3 posix_spawn posix_spawnp system popen
+filesystem-write: creat unlink unlinkat rmdir rename renameat renameat2 mkdir mkdirat chmod fchmod fchmodat chown fchown lchown truncate ftruncate symlink symlinkat link linkat write pwrite writev fwrite
+environment: getenv secure_getenv setenv putenv unsetenv clearenv
+privileges: setuid setgid seteuid setegid setreuid setregid setresuid setresgid setgroups initgroups capset prctl chroot setns unshare mount umount2 ptrace
+dynamic-loading: dlopen dlmopen dlsym dlvsym
+memory-protection: mprotect mmap mremap pkey_mprotect memfd_create
