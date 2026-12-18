@@ -354,4 +354,41 @@ mod tests {
         assert!(!json(&report, false).contains("open64"));
         assert_eq!(quote("a b"), "\"a b\"");
     }
+
+    #[test]
+    fn use_lines_say_how_much_is_known() {
+        let names: Vec<String> = (0..10).map(|i| format!("f{i}")).collect();
+        assert_eq!(
+            chain(&names[..8]),
+            "f0 -> f1 -> f2 -> f3 -> f4 -> f5 -> f6 -> f7"
+        );
+        assert_eq!(
+            chain(&names),
+            "f0 -> f1 -> f2 -> f3 -> ... -> f6 -> f7 -> f8 -> f9"
+        );
+
+        let unreached = Use {
+            function: "g\x1b".into(),
+            address: 1,
+            root: None,
+            path: vec![],
+            pointer: false,
+        };
+        let mut usage = Usage {
+            uses: vec![unreached],
+            total: 3,
+            from_data: false,
+        };
+        assert_eq!(
+            used_by(&usage),
+            [
+                "used by g\\u{1b}, no direct call path from a load-time or exported function",
+                "and 2 more functions"
+            ]
+        );
+        usage = Usage::default();
+        assert_eq!(used_by(&usage), ["no reference found in the code"]);
+        usage.from_data = true;
+        assert_eq!(used_by(&usage).len(), 1);
+    }
 }

@@ -326,3 +326,25 @@ fn fixed_position_executables_are_traced_from_their_entry() {
         );
     }
 }
+
+/// Inputs found by fuzzing that once panicked.
+#[test]
+fn fuzz_regressions_do_not_panic() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/regressions");
+    let old = fixtures().join("x86_64/nochange/old");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let data = std::fs::read(&path).unwrap();
+        // Trace every string, whatever the diff against a real file would pick.
+        let facts = xray::parse::parse(&data).unwrap();
+        let targets: Vec<_> = facts
+            .strings
+            .iter()
+            .map(|s| xray::model::Target::Strings(vec![s.offset]))
+            .collect();
+        xray::parse::trace(&data, &targets).unwrap();
+        // Either a report or a refusal, never a crash.
+        let status = xray(&["diff", old.to_str().unwrap(), path.to_str().unwrap()]).status;
+        assert!(matches!(status.code(), Some(0 | 2)), "{path:?}: {status}");
+    }
+}

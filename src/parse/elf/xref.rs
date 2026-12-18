@@ -235,7 +235,7 @@ impl<'a> Reader<'a> {
                     break;
                 }
                 let value = word.try_into().map_or(0, u64::from_le_bytes);
-                pointers.push((address + (skip + i * 8) as u64, value));
+                pointers.push((address.wrapping_add((skip + i * 8) as u64), value));
             }
         }
         let init_slots: BTreeSet<u64> = load

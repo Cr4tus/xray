@@ -112,7 +112,7 @@ Fuzz targets for the ELF parser, the string classifier, the capability file and 
 cargo +nightly fuzz run elf -- -max_total_time=60
 ```
 
-The last runs, on 18 December 2026, found no crash: about 75,000 inputs for the parser, 2.4 million for the policy file, 900,000 for the classifier and 840,000 for the capability file. These are short runs.
+Fuzz runs are short so far: minutes per target on 18 December 2026. One found an arithmetic overflow in the tracer, now fixed, with the input kept in `tests/fixtures/regressions`. The runs after the fix found no crash.
 
 ## License
 
