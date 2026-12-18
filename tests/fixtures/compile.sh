@@ -22,6 +22,10 @@ build_arch() {
         build $arch $case new $case.c -DNEW
     done
 
+    # The addition of `initarray`, at different addresses.
+    build $arch moved old initarray.c
+    build $arch moved new initarray.c -DNEW -DPADDING
+
     build $arch initarray-stripped old initarray.c -Wl,-s
     build $arch initarray-stripped new initarray.c -DNEW -Wl,-s
 

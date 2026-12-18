@@ -4,7 +4,7 @@ Compares two versions of a native binary or shared library and lists what the ne
 
 It is a review aid for dependency and package updates. It is not a malware detector, and an empty report is no verdict on a file.
 
-Status: milestone 1. ELF only, x86-64 and AArch64.
+Status: milestone 2. ELF only, x86-64 and AArch64.
 
 ## Use
 
@@ -14,7 +14,34 @@ cargo run --release -- diff old.so new.so --format json
 cargo run --release -- diff old.so new.so --verbose   # also list what was removed as noise
 ```
 
-The exit status is 0 when the comparison ran, whatever it found, and 2 when it could not run.
+## Policy and exit status
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Nothing fails. Without `--policy` or `--fail-on`, this is the status whatever was found. |
+| 1 | Something is not covered by the policy, or matches `--fail-on`. |
+| 2 | The comparison could not run. |
+
+```sh
+xray diff old.so new.so --policy xray.policy                  # fail on anything not covered
+xray diff old.so new.so --fail-on network,process-execution   # fail on those capabilities only
+xray diff old.so new.so --policy xray.policy --format accept  # lines to add, reasons left empty
+```
+
+A policy file is kept in your repository:
+
+```text
+# What this package is expected to do.
+expect capability network
+expect url "https://updates.example.com/v1/check"
+
+# Reviewed findings. A reason is required.
+accept load-time-code "init_array setup" "registers the codec"
+```
+
+Values are matched without addresses or offsets, with the build noise rules below applied, so an entry keeps working when code moves. Capability names are those in the capability file. With both options, `--fail-on` limits failure to those capabilities.
+
+With `--policy` alone, a blind spot that the old file did not have also fails the run, as does a part of the new file that could not be read. Load-time functions are identified by name, so different code under an accepted name is not noticed. Functions without names are identified only by how many there are.
 
 ## What it reports
 

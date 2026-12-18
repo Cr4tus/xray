@@ -12,6 +12,12 @@ pub enum Class {
 }
 
 impl Class {
+    pub fn from_label(label: &str) -> Option<Self> {
+        [Self::Url, Self::Ip, Self::Path, Self::EnvVar, Self::Command]
+            .into_iter()
+            .find(|c| c.label() == label)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Url => "url",

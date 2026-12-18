@@ -162,3 +162,65 @@ fn damaged_files_do_not_panic() {
         }
     }
 }
+
+/// Run with a policy written for this test; returns the exit status and output.
+fn gated(arch: &str, case: &str, policy: &str, extra: &[&str]) -> (i32, String) {
+    let file = std::env::temp_dir().join(format!(
+        "xray-test-{}-{arch}-{case}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&file, policy).unwrap();
+    let dir = fixtures().join(arch).join(case);
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    let mut args = vec!["diff", old.to_str().unwrap(), new.to_str().unwrap()];
+    args.extend(["--policy", file.to_str().unwrap()]);
+    args.extend(extra);
+    let out = xray(&args);
+    std::fs::remove_file(file).unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.code().unwrap(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn accept_lines_survive_moved_code() {
+    for arch in ARCHES {
+        let (code, lines) = gated(arch, "initarray", "", &["--format", "accept"]);
+        assert_eq!(code, 1, "{lines}");
+        assert_eq!(lines, "accept load-time-code \"init_array implant\" \"\"\n");
+        let (code, error) = gated(arch, "initarray", &lines, &[]);
+        assert!(code == 2 && error.contains("needs a reason"), "{error}");
+
+        let policy = lines.replace("\"\"", "\"reviewed\"");
+        for case in ["initarray", "moved"] {
+            let (code, out) = gated(arch, case, &policy, &["--verbose"]);
+            assert_eq!(code, 0, "{arch}/{case}: {out}");
+            assert!(out.contains("accepted: reviewed"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn only_what_exceeds_the_policy_fails() {
+    let policy = "expect capability network\n";
+    assert_eq!(gated("x86_64", "network", policy, &[]).0, 0);
+    let (code, out) = gated("x86_64", "process", policy, &[]);
+    assert!(code == 1 && out.contains("execve"), "{out}");
+    assert_eq!(gated("x86_64", "nochange", "", &[]).0, 0);
+}
+
+#[test]
+fn fail_on_limits_failure_to_a_capability() {
+    let dir = fixtures().join("x86_64/network");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    let run = |extra: &[&str]| {
+        let mut args = vec!["diff", old.to_str().unwrap(), new.to_str().unwrap()];
+        args.extend(extra);
+        xray(&args).status.code()
+    };
+    assert_eq!(run(&[]), Some(0));
+    assert_eq!(run(&["--fail-on", "network"]), Some(1));
+    assert_eq!(run(&["--fail-on", "privileges"]), Some(0));
+    assert_eq!(run(&["--fail-on", "privileges,network"]), Some(1));
+    assert_eq!(run(&["--fail-on", "netwrok"]), Some(2));
+}

@@ -28,6 +28,10 @@ impl Capabilities {
         Ok(Self(map))
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.0.values().any(|v| v == name)
+    }
+
     pub fn of(&self, symbol: &str) -> Option<&str> {
         self.0.get(symbol).map(String::as_str)
     }

@@ -4,9 +4,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use xray::capability::{self, Capabilities};
+use xray::policy::{self, Policy};
 use xray::{diff, parse, report};
 
-const MAX_CAPABILITY_FILE: u64 = 1 << 20;
+const MAX_SETTINGS_FILE: u64 = 1 << 20;
 
 /// Report what a new version of a binary can do that the old one could not.
 #[derive(Parser)]
@@ -19,6 +20,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Compare two versions of an ELF binary or shared library.
+    ///
+    /// Exit status: 0 nothing fails, 1 something fails the policy or
+    /// `--fail-on`, 2 the comparison could not run.
     Diff {
         old: PathBuf,
         new: PathBuf,
@@ -33,6 +37,12 @@ enum Command {
         /// Refuse input files larger than this many MiB.
         #[arg(long, default_value_t = 512)]
         max_size: u64,
+        /// Fail on anything this policy file does not cover.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Fail on new findings of these capabilities.
+        #[arg(long, value_delimiter = ',')]
+        fail_on: Vec<String>,
     },
 }
 
@@ -40,6 +50,8 @@ enum Command {
 enum Format {
     Text,
     Json,
+    /// `accept` lines for whatever fails, with reasons to fill in.
+    Accept,
 }
 
 /// Read a regular file of at most `limit` bytes. Inputs are never executed.
@@ -62,7 +74,17 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-fn run(cli: Cli) -> Result<String, String> {
+fn read_text(path: &Path) -> Result<String, String> {
+    String::from_utf8(read(path, MAX_SETTINGS_FILE)?).map_err(|_| {
+        format!(
+            "{}: not UTF-8",
+            report::printable(&path.display().to_string())
+        )
+    })
+}
+
+/// The output, and whether something in it fails the run.
+fn run(cli: Cli) -> Result<(String, bool), String> {
     let Command::Diff {
         old,
         new,
@@ -70,31 +92,46 @@ fn run(cli: Cli) -> Result<String, String> {
         verbose,
         capabilities,
         max_size,
+        policy,
+        fail_on,
     } = cli.command;
     let table = match capabilities {
-        Some(path) => String::from_utf8(read(&path, MAX_CAPABILITY_FILE)?)
-            .map_err(|_| "capability file is not UTF-8".to_owned())?,
+        Some(path) => read_text(&path)?,
         None => capability::DEFAULT.to_owned(),
     };
     let table = Capabilities::parse(&table)?;
+    if let Some(unknown) = fail_on.iter().find(|name| !table.has(name)) {
+        return Err(format!(
+            "unknown capability: {}",
+            report::printable(unknown)
+        ));
+    }
+    let policy = policy
+        .map(|path| Policy::parse(&read_text(&path)?, &table))
+        .transpose()?;
     let facts = |path: &Path| {
         let data = read(path, max_size.saturating_mul(1 << 20))?;
         parse::parse(&data)
             .map_err(|e| format!("{}: {e}", report::printable(&path.display().to_string())))
     };
-    let result = diff::diff(&facts(&old)?, &facts(&new)?, &table);
-    Ok(match format {
+    let mut result = diff::diff(&facts(&old)?, &facts(&new)?, &table);
+    policy::apply(&mut result, policy.as_ref(), &fail_on);
+    let output = match format {
         Format::Text => report::text(&result, verbose),
         Format::Json => report::json(&result, verbose) + "\n",
-    })
+        Format::Accept => policy::suggest(&result),
+    };
+    Ok((output, result.failures() > 0))
 }
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(output) => match std::io::stdout().write_all(output.as_bytes()) {
-            Ok(()) => ExitCode::SUCCESS,
-            // A reader such as `head` closing early is not a failure.
-            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Ok((output, failed)) => match std::io::stdout().write_all(output.as_bytes()) {
+            Ok(()) => ExitCode::from(u8::from(failed)),
+            // A reader such as `head` closing early does not change the result.
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                ExitCode::from(u8::from(failed))
+            }
             Err(e) => {
                 eprintln!("error: {e}");
                 ExitCode::from(2)

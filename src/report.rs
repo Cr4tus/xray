@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::diff::Report;
+use crate::diff::{Finding, Report, Status};
 
 const EMPTY: &str =
     "No new facts found among those xray compares. That is not a verdict on the new file.";
@@ -33,11 +33,18 @@ pub fn text(report: &Report, verbose: bool) -> String {
         }
         out.push('\n');
     }
+    // Covered findings are counted here and listed with `verbose`.
+    let shown: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| verbose || f.status == Status::New)
+        .collect();
+    let covered = report.findings.len() - shown.len();
     if report.findings.is_empty() {
         let _ = writeln!(out, "{EMPTY}");
     } else {
-        let _ = writeln!(out, "New in the second file ({}):", report.findings.len());
-        for f in &report.findings {
+        let _ = writeln!(out, "New in the second file ({}):", shown.len());
+        for f in shown {
             let _ = write!(
                 out,
                 "  {:<15} {}  [{} @ {:#x}]",
@@ -52,8 +59,21 @@ pub fn text(report: &Report, verbose: bool) -> String {
             if let Some(note) = &f.note {
                 let _ = write!(out, " - {note}");
             }
+            match &f.status {
+                Status::New => {}
+                Status::Expected => out.push_str(" - expected"),
+                Status::Accepted(reason) => {
+                    let _ = write!(out, " - accepted: {}", printable(reason));
+                }
+            }
             out.push('\n');
         }
+    }
+    if covered > 0 {
+        let _ = writeln!(
+            out,
+            "\n{covered} findings covered by the policy (--verbose lists them)."
+        );
     }
     if verbose {
         let _ = writeln!(out, "\nRemoved as build noise ({}):", report.noise.len());
@@ -74,7 +94,12 @@ pub fn text(report: &Report, verbose: bool) -> String {
     if !report.blind.is_empty() {
         out.push_str("\nBlind spots in the new file:\n");
         for b in &report.blind {
-            let mark = if b.new { " (new)" } else { "" };
+            let mark = match (&b.status, b.new) {
+                (Status::Accepted(_), _) => " (accepted)",
+                (Status::Expected, _) => " (expected)",
+                (Status::New, true) => " (new)",
+                (Status::New, false) => "",
+            };
             let _ = writeln!(
                 out,
                 "  {}{mark}: {}",
@@ -82,6 +107,10 @@ pub fn text(report: &Report, verbose: bool) -> String {
                 printable(&b.detail)
             );
         }
+    }
+    let failures = report.failures();
+    if failures > 0 {
+        let _ = writeln!(out, "\n{failures} not covered: the run fails.");
     }
     if !report.limitations.is_empty() {
         out.push_str("\nCould not see:\n");
@@ -110,6 +139,16 @@ fn quote(value: &str) -> String {
     out
 }
 
+fn status(status: &Status) -> String {
+    match status {
+        Status::New => "\"status\":\"new\",\"reason\":null".into(),
+        Status::Expected => "\"status\":\"expected\",\"reason\":null".into(),
+        Status::Accepted(reason) => {
+            format!("\"status\":\"accepted\",\"reason\":{}", quote(reason))
+        }
+    }
+}
+
 fn optional(value: Option<&String>) -> String {
     value.map_or_else(|| "null".into(), |v| quote(v))
 }
@@ -122,13 +161,16 @@ fn array(items: impl Iterator<Item = String>) -> String {
 pub fn json(report: &Report, verbose: bool) -> String {
     let findings = array(report.findings.iter().map(|f| {
         format!(
-            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{}}}",
+            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{},\"key\":{},{},\"fails\":{}}}",
             quote(f.kind),
             quote(&f.value),
             quote(&f.section),
             f.offset,
             optional(f.capability.as_ref()),
             optional(f.note.as_ref()),
+            quote(&f.key),
+            status(&f.status),
+            f.fails,
         )
     }));
     let gained: Vec<String> = report
@@ -161,10 +203,12 @@ pub fn json(report: &Report, verbose: bool) -> String {
     }
     let blind = array(report.blind.iter().map(|b| {
         format!(
-            "{{\"key\":{},\"detail\":{},\"new\":{}}}",
+            "{{\"key\":{},\"detail\":{},\"new\":{},{},\"fails\":{}}}",
             quote(&b.key),
             quote(&b.detail),
-            b.new
+            b.new,
+            status(&b.status),
+            b.fails
         )
     }));
     let _ = write!(out, ",\"blind_spots\":{blind}");
@@ -199,6 +243,9 @@ mod tests {
             offset: 16,
             capability: Some("network".into()),
             note: None,
+            key: "connect".into(),
+            status: Status::New,
+            fails: true,
         });
         report
             .gained

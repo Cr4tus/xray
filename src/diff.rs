@@ -7,6 +7,25 @@ use crate::classify::{Class, classify};
 use crate::model::{Facts, Item, LoadEntry, Pie, Relro, Setting};
 use crate::noise;
 
+/// Whether a policy covers a finding.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    New,
+    Expected,
+    Accepted(String),
+}
+
+/// The part of a finding that stays the same between builds: no addresses or
+/// offsets, build noise masked and libc variants folded together.
+pub fn identity(kind: &str, value: &str) -> String {
+    match Class::from_label(kind) {
+        Some(class) => noise::normalise(class, value).0,
+        None if kind == "import" => noise::canonical_symbol(value).into(),
+        None => value.into(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub kind: &'static str,
@@ -15,6 +34,11 @@ pub struct Finding {
     pub offset: u64,
     pub capability: Option<String>,
     pub note: Option<String>,
+    /// See [`identity`].
+    pub key: String,
+    pub status: Status,
+    /// Set by [`crate::policy::apply`].
+    pub fails: bool,
 }
 
 /// Something the comparison could not look into.
@@ -26,6 +50,8 @@ pub struct Blind {
     pub new: bool,
     /// Whether appearing counts against a policy.
     pub gates: bool,
+    pub status: Status,
+    pub fails: bool,
 }
 
 /// A value that is new byte for byte but was judged to be build noise.
@@ -56,6 +82,9 @@ fn finding(kind: &'static str, item: &Item) -> Finding {
         offset: item.offset,
         capability: None,
         note: None,
+        key: identity(kind, &item.value),
+        status: Status::New,
+        fails: false,
     }
 }
 
@@ -149,6 +178,7 @@ fn strings(old: &Facts, new: &Facts, report: &mut Report) {
             }),
             None => {
                 let mut found = finding(class.label(), item);
+                found.key = identity(class.label(), &value);
                 found.value = value;
                 report.findings.push(found);
             }
@@ -171,6 +201,12 @@ fn added(kind: &'static str, old: &[Item], new: &[Item], note: &str, report: &mu
 /// Named entries are matched by name. Unnamed ones have no identity that
 /// survives a rebuild, so only a rise in their number is reported.
 fn load(old: &Facts, new: &Facts, report: &mut Report) {
+    let total = |label: &str, name: Option<&str>| {
+        new.load
+            .iter()
+            .filter(|e| e.kind.label() == label && e.name.as_deref() == name)
+            .count()
+    };
     let describe = |entry: &LoadEntry, note: Option<String>| Finding {
         kind: "load-time-code",
         value: match &entry.name {
@@ -185,6 +221,17 @@ fn load(old: &Facts, new: &Facts, report: &mut Report) {
         offset: entry.offset,
         capability: None,
         note,
+        // Accepting one copy, or one count of unnamed functions, accepts no more.
+        key: match (
+            &entry.name,
+            total(entry.kind.label(), entry.name.as_deref()),
+        ) {
+            (Some(name), 1) => format!("{} {name}", entry.kind.label()),
+            (Some(name), count) => format!("{} {name} x{count}", entry.kind.label()),
+            (None, count) => format!("{} unnamed, {count} in total", entry.kind.label()),
+        },
+        status: Status::New,
+        fails: false,
     };
     let mut names: BTreeMap<(&str, Option<&str>), usize> = BTreeMap::new();
     for entry in &old.load {
@@ -220,6 +267,9 @@ fn hardening(old: &Facts, new: &Facts, report: &mut Report) {
     let mut lost = |value: String, section: &str, offset| {
         report.findings.push(Finding {
             kind: "hardening",
+            key: value.clone(),
+            status: Status::New,
+            fails: false,
             value,
             section: section.into(),
             offset,
@@ -264,6 +314,8 @@ fn blind_spots(old: &Facts, new: &Facts, report: &mut Report) {
             detail: spot.detail.clone(),
             new: before.is_none_or(|b| spot.count > b.count),
             gates: true,
+            status: Status::New,
+            fails: false,
         });
     }
     let loaders = |facts: &Facts| -> Vec<String> {
@@ -287,6 +339,8 @@ fn blind_spots(old: &Facts, new: &Facts, report: &mut Report) {
             new: was.is_empty(),
             // The import is already a finding.
             gates: false,
+            status: Status::New,
+            fails: false,
         });
     }
     // Anything the parser could not read in the new file alone could hide a change.
@@ -297,8 +351,18 @@ fn blind_spots(old: &Facts, new: &Facts, report: &mut Report) {
                 detail: message.clone(),
                 new: true,
                 gates: true,
+                status: Status::New,
+                fails: false,
             });
         }
+    }
+}
+
+impl Report {
+    /// How many findings and blind spots fail the run.
+    pub fn failures(&self) -> usize {
+        self.findings.iter().filter(|f| f.fails).count()
+            + self.blind.iter().filter(|b| b.fails).count()
     }
 }
 
