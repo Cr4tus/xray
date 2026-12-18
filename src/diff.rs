@@ -94,7 +94,13 @@ fn finding(kind: &'static str, item: &Item) -> Finding {
     }
 }
 
-fn imports(old: &Facts, new: &Facts, capabilities: &Capabilities, report: &mut Report) {
+fn imports(
+    old: &Facts,
+    new: &Facts,
+    capabilities: &Capabilities,
+    filter: bool,
+    report: &mut Report,
+) {
     let exact: BTreeSet<&str> = old.imports.iter().map(|i| i.value.as_str()).collect();
     let plain: BTreeMap<&str, &str> = old
         .imports
@@ -116,7 +122,7 @@ fn imports(old: &Facts, new: &Facts, capabilities: &Capabilities, report: &mut R
                 .get(canonical)
                 .map(|&o| (noise::ALIAS, Some(o.to_owned())))
         };
-        if let Some((rule, old)) = rule {
+        if let Some((rule, old)) = rule.filter(|_| filter) {
             report.noise.push(Dropped {
                 kind: "import",
                 value: item.value.clone(),
@@ -157,7 +163,7 @@ fn values(facts: &Facts) -> BTreeMap<(Class, String), Vec<&Item>> {
     out
 }
 
-fn strings(old: &Facts, new: &Facts, report: &mut Report) {
+fn strings(old: &Facts, new: &Facts, filter: bool, report: &mut Report) {
     let before = values(old);
     let masked: BTreeMap<(Class, String), &str> = before
         .keys()
@@ -181,7 +187,7 @@ fn strings(old: &Facts, new: &Facts, report: &mut Report) {
             twin.zip(rules.first().copied())
                 .map(|(old, rule)| (rule, Some(old.to_owned())))
         };
-        match rule {
+        match rule.filter(|_| filter) {
             Some((rule, old)) => report.noise.push(Dropped {
                 kind: class.label(),
                 value,
@@ -430,6 +436,12 @@ pub fn locate<E>(
 }
 
 pub fn diff(old: &Facts, new: &Facts, capabilities: &Capabilities) -> Report {
+    compare(old, new, capabilities, true)
+}
+
+/// Like [`diff`]; without `filter`, build noise is reported like anything else,
+/// which is for measuring what the filter removes.
+pub fn compare(old: &Facts, new: &Facts, capabilities: &Capabilities, filter: bool) -> Report {
     let mut report = Report::default();
     if old.arch != new.arch {
         report.limitations.push(format!(
@@ -437,7 +449,7 @@ pub fn diff(old: &Facts, new: &Facts, capabilities: &Capabilities) -> Report {
             old.arch, new.arch
         ));
     }
-    imports(old, new, capabilities, &mut report);
+    imports(old, new, capabilities, filter, &mut report);
     added("library", &old.needed, &new.needed, "", &mut report);
     added("rpath", &old.rpath, &new.rpath, "", &mut report);
     added("runpath", &old.runpath, &new.runpath, "", &mut report);
@@ -457,7 +469,7 @@ pub fn diff(old: &Facts, new: &Facts, capabilities: &Capabilities) -> Report {
     );
     hardening(old, new, &mut report);
     load(old, new, &mut report);
-    strings(old, new, &mut report);
+    strings(old, new, filter, &mut report);
     blind_spots(old, new, &mut report);
     for (side, facts) in [("old", old), ("new", new)] {
         let listed = facts.limitations.iter().map(|l| format!("{side}: {l}"));

@@ -37,6 +37,9 @@ enum Command {
         /// Refuse input files larger than this many MiB.
         #[arg(long, default_value_t = 512)]
         max_size: u64,
+        /// Report build noise too, to measure what the filter removes.
+        #[arg(long)]
+        no_noise_filter: bool,
         /// Fail on anything this policy file does not cover.
         #[arg(long)]
         policy: Option<PathBuf>,
@@ -95,6 +98,7 @@ fn run(cli: Cli) -> Result<(String, bool), String> {
         max_size,
         policy,
         fail_on,
+        no_noise_filter,
     } = cli.command;
     let table = match capabilities {
         Some(path) => read_text(&path)?,
@@ -117,7 +121,7 @@ fn run(cli: Cli) -> Result<(String, bool), String> {
     let before = parse::parse(&read(&old, limit)?).map_err(|e| named(&old, e))?;
     let data = read(&new, limit)?;
     let after = parse::parse(&data).map_err(|e| named(&new, e))?;
-    let mut result = diff::diff(&before, &after, &table);
+    let mut result = diff::compare(&before, &after, &table, !no_noise_filter);
     diff::locate(&mut result, |targets| parse::trace(&data, targets))
         .map_err(|e| named(&new, e))?;
     policy::apply(&mut result, policy.as_ref(), &fail_on);

@@ -106,6 +106,14 @@ fn nothing_disappears_silently() {
 }
 
 #[test]
+fn the_noise_filter_can_be_turned_off() {
+    let out = diff("x86_64", "rebuild", &["--no-noise-filter"]);
+    for value in ["__memcpy_chk", "/usr/share/demo-1.3.0/data", "report.c"] {
+        assert!(out.contains(value), "{value}: {out}");
+    }
+}
+
+#[test]
 fn json_carries_value_section_and_offset() {
     let out = diff("aarch64", "url", &["--format", "json"]);
     assert!(out.starts_with("{\"findings\":[{\"kind\":\"url\""), "{out}");
