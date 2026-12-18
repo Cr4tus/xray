@@ -17,6 +17,17 @@ pub struct Finding {
     pub note: Option<String>,
 }
 
+/// Something the comparison could not look into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blind {
+    pub key: String,
+    pub detail: String,
+    /// The old file did not have it, or had less of it.
+    pub new: bool,
+    /// Whether appearing counts against a policy.
+    pub gates: bool,
+}
+
 /// A value that is new byte for byte but was judged to be build noise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dropped {
@@ -32,6 +43,8 @@ pub struct Report {
     /// Capabilities the old file had no import for.
     pub gained: BTreeMap<String, Vec<String>>,
     pub noise: Vec<Dropped>,
+    /// Blind spots of the new file.
+    pub blind: Vec<Blind>,
     pub limitations: Vec<String>,
 }
 
@@ -243,6 +256,52 @@ fn hardening(old: &Facts, new: &Facts, report: &mut Report) {
     }
 }
 
+fn blind_spots(old: &Facts, new: &Facts, report: &mut Report) {
+    for spot in &new.blind {
+        let before = old.blind.iter().find(|b| b.key == spot.key);
+        report.blind.push(Blind {
+            key: spot.key.clone(),
+            detail: spot.detail.clone(),
+            new: before.is_none_or(|b| spot.count > b.count),
+            gates: true,
+        });
+    }
+    let loaders = |facts: &Facts| -> Vec<String> {
+        let names = facts.imports.iter().map(|i| i.value.as_str());
+        let mut found: Vec<String> = names
+            .filter(|n| ["dlopen", "dlmopen", "dlsym", "dlvsym"].contains(n))
+            .map(str::to_owned)
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    let (was, now) = (loaders(old), loaders(new));
+    if !now.is_empty() {
+        report.blind.push(Blind {
+            key: "runtime-loading".into(),
+            detail: format!(
+                "imports {}: what it loads at run time is not analysed",
+                now.join(", ")
+            ),
+            new: was.is_empty(),
+            // The import is already a finding.
+            gates: false,
+        });
+    }
+    // Anything the parser could not read in the new file alone could hide a change.
+    for message in &new.limitations {
+        if !old.limitations.contains(message) {
+            report.blind.push(Blind {
+                key: format!("unread: {message}"),
+                detail: message.clone(),
+                new: true,
+                gates: true,
+            });
+        }
+    }
+}
+
 pub fn diff(old: &Facts, new: &Facts, capabilities: &Capabilities) -> Report {
     let mut report = Report::default();
     if old.arch != new.arch {
@@ -272,6 +331,7 @@ pub fn diff(old: &Facts, new: &Facts, capabilities: &Capabilities) -> Report {
     hardening(old, new, &mut report);
     load(old, new, &mut report);
     strings(old, new, &mut report);
+    blind_spots(old, new, &mut report);
     for (side, facts) in [("old", old), ("new", new)] {
         let listed = facts.limitations.iter().map(|l| format!("{side}: {l}"));
         report.limitations.extend(listed);
@@ -321,6 +381,7 @@ mod tests {
                 nx_stack: set(true),
                 stack_protector: set(true),
             },
+            blind: vec![],
             limitations: vec![],
         }
     }
@@ -408,6 +469,33 @@ mod tests {
         // Fewer unnamed entries is not an addition.
         new.load = vec![entry(Some("b"), 1)];
         assert_eq!(values(&run(&old, &new)), ["init_array b at 0x1"]);
+    }
+
+    #[test]
+    fn blind_spots_are_new_when_absent_or_more_frequent() {
+        let spot = |count| crate::model::BlindSpot {
+            key: "direct-syscall".into(),
+            detail: String::new(),
+            count,
+        };
+        let (mut old, mut new) = (facts(), facts());
+        new.blind = vec![spot(2)];
+        assert!(run(&old, &new).blind[0].new);
+        old.blind = vec![spot(2)];
+        assert!(!run(&old, &new).blind[0].new);
+        new.blind = vec![spot(3)];
+        assert!(run(&old, &new).blind[0].new);
+
+        new.blind = vec![];
+        new.imports = items(&["dlsym", "dlopen"]);
+        new.limitations = vec!["cut".into()];
+        let report = run(&old, &new);
+        let keys: Vec<_> = report
+            .blind
+            .iter()
+            .map(|b| (b.key.as_str(), b.gates))
+            .collect();
+        assert_eq!(keys, [("runtime-loading", false), ("unread: cut", true)]);
     }
 
     #[test]

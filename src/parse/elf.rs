@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
 use object::LittleEndian as LE;
 use object::elf;
 use object::read::ReadRef;
 use object::read::elf::{Dyn, FileHeader, ProgramHeader, Rela, SectionHeader, Sym};
 
 use super::{BinaryParser, ParseError};
-use crate::model::{Facts, Hardening, Item, LoadEntry, LoadKind, Pie, Relro, Setting};
+use crate::model::{BlindSpot, Facts, Hardening, Item, LoadEntry, LoadKind, Pie, Relro, Setting};
 
 type Header = elf::FileHeader64<LE>;
 type Phdr = elf::ProgramHeader64<LE>;
@@ -27,8 +28,28 @@ const MAX_STRINGS: usize = 1 << 20;
 const MAX_STRING_LEN: usize = 4_096;
 const MAX_NAME_LEN: u64 = 1_024;
 const MIN_STRING_LEN: usize = 4;
+/// Entropy is not meaningful on less than this.
+const MIN_ENTROPY_LEN: usize = 4_096;
+/// Bits per byte above which data is taken to be compressed or encrypted.
+const HIGH_ENTROPY: f64 = 7.2;
 
 pub struct Elf;
+
+/// Shannon entropy in bits per byte.
+fn entropy(bytes: &[u8]) -> f64 {
+    let mut counts = [0u64; 256];
+    for &b in bytes {
+        counts[usize::from(b)] += 1;
+    }
+    counts
+        .iter()
+        .filter(|&&n| n > 0)
+        .map(|&n| {
+            let p = n as f64 / bytes.len() as f64;
+            -p * p.log2()
+        })
+        .sum()
+}
 
 impl BinaryParser for Elf {
     fn recognises(&self, data: &[u8]) -> bool {
@@ -109,12 +130,8 @@ impl<'a> Reader<'a> {
                     sections.push((String::from_utf8_lossy(name).into_owned(), section));
                 }
             }
-            _ => {
-                limitations.insert(
-                    "no readable section headers: symbol table and section names are missing"
-                        .into(),
-                );
-            }
+            // Reported as a blind spot.
+            _ => {}
         }
         let ranges = sections
             .iter()
@@ -166,9 +183,6 @@ impl<'a> Reader<'a> {
             .iter()
             .find(|s| s.p_type(LE) == elf::PT_DYNAMIC)
         else {
-            self.limit(
-                "no dynamic section (static linking): imports and libraries are not visible",
-            );
             return out;
         };
         let start = segment.p_offset(LE);
@@ -311,7 +325,6 @@ impl<'a> Reader<'a> {
             .iter()
             .find(|(_, s)| s.sh_type(LE) == elf::SHT_SYMTAB)
         else {
-            self.limit("no symbol table (stripped): local functions have no names");
             return out;
         };
         let strings = self
@@ -537,6 +550,139 @@ impl<'a> Reader<'a> {
         out
     }
 
+    /// File ranges to inspect, by section, or by segment without sections.
+    fn loaded_ranges(&self, executable: bool) -> Vec<(u64, u64, String)> {
+        if self.sections.is_empty() {
+            return self
+                .segments
+                .iter()
+                .filter(|s| {
+                    s.p_type(LE) == elf::PT_LOAD
+                        && (s.p_flags(LE).0 & elf::PF_X.0 != 0) == executable
+                })
+                .map(|s| (s.p_offset(LE), s.p_filesz(LE), "(segment)".into()))
+                .collect();
+        }
+        self.sections
+            .iter()
+            .filter(|(_, s)| {
+                s.sh_type(LE) == elf::SHT_PROGBITS
+                    && s.sh_flags(LE).0 & elf::SHF_ALLOC.0 != 0
+                    && (s.sh_flags(LE).0 & elf::SHF_EXECINSTR.0 != 0) == executable
+            })
+            .map(|(name, s)| (s.sh_offset(LE), s.sh_size(LE), name.clone()))
+            .collect()
+    }
+
+    fn bytes(&self, start: u64, size: u64) -> Option<&'a [u8]> {
+        let end = start.checked_add(size)?;
+        self.data
+            .get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+    }
+
+    fn blind_spots(&mut self, dynamic: &Dynamic) -> Vec<BlindSpot> {
+        let mut out = Vec::new();
+        let mut spot = |key: &str, detail: String, count: u64| {
+            out.push(BlindSpot {
+                key: key.into(),
+                detail,
+                count,
+            });
+        };
+        let has = |kind| self.segments.iter().any(|s| s.p_type(LE) == kind);
+        let static_pie = dynamic.needed.is_empty()
+            && !has(elf::PT_INTERP)
+            && dynamic.value(elf::DT_FLAGS_1).unwrap_or(0) & elf::DF_1_PIE.0 != 0;
+        if !has(elf::PT_DYNAMIC) || static_pie {
+            spot(
+                "static-linking",
+                "statically linked: library calls are not visible as imports".into(),
+                1,
+            );
+        }
+        if self.sections.is_empty() {
+            spot(
+                "no-section-headers",
+                "no readable section headers: section names and local symbols are missing".into(),
+                1,
+            );
+        }
+        if !self
+            .sections
+            .iter()
+            .any(|(_, s)| s.sh_type(LE) == elf::SHT_SYMTAB)
+        {
+            spot(
+                "stripped",
+                "no symbol table: local functions have no names".into(),
+                1,
+            );
+        }
+        if self.segments.iter().any(|s| {
+            let flags = s.p_flags(LE).0;
+            s.p_type(LE) == elf::PT_LOAD && flags & elf::PF_W.0 != 0 && flags & elf::PF_X.0 != 0
+        }) {
+            spot(
+                "writable-code",
+                "a segment is both writable and executable: code can change at run time".into(),
+                1,
+            );
+        }
+
+        // Overlapping headers must not make the work grow without bound.
+        let mut budget = self.data.len() as u64 * 2;
+        let mut syscalls = 0;
+        for executable in [true, false] {
+            for (start, size, name) in self.loaded_ranges(executable) {
+                let size = size.min(budget);
+                budget -= size;
+                let Some(bytes) = self.bytes(start, size) else {
+                    self.limit("a section or segment lies outside the file");
+                    continue;
+                };
+                if executable {
+                    syscalls += self.syscalls(bytes);
+                }
+                if bytes.len() >= MIN_ENTROPY_LEN && entropy(bytes) > HIGH_ENTROPY {
+                    out.push(BlindSpot {
+                        key: format!("high-entropy:{name}"),
+                        detail: format!(
+                            "{name} looks packed or encrypted: its contents are not read"
+                        ),
+                        count: 1,
+                    });
+                }
+            }
+        }
+        if syscalls > 0 {
+            out.push(BlindSpot {
+                key: "direct-syscall".into(),
+                detail: format!("{syscalls} system call instructions that bypass imports"),
+                count: syscalls,
+            });
+        }
+        out
+    }
+
+    /// Instructions that enter the kernel, found by reading the code in order.
+    fn syscalls(&self, code: &[u8]) -> u64 {
+        if self.arch == "aarch64" {
+            // `svc #0`; instructions are four bytes and aligned.
+            return code
+                .chunks_exact(4)
+                .filter(|w| *w == [0x01, 0x00, 0x00, 0xd4])
+                .count() as u64;
+        }
+        Decoder::new(64, code, DecoderOptions::NONE)
+            .into_iter()
+            .filter(|i| match i.mnemonic() {
+                Mnemonic::Syscall | Mnemonic::Sysenter => true,
+                Mnemonic::Int => i.op0_kind() == OpKind::Immediate8 && i.immediate8() == 0x80,
+                _ => false,
+            })
+            .count() as u64
+    }
+
     fn hardening(&self, dynamic: &Dynamic, stack_check: Option<(String, u64)>) -> Hardening {
         let table = self.header.e_phoff(LE);
         let find = |kind| {
@@ -660,6 +806,7 @@ impl<'a> Reader<'a> {
         let runpath = search_path(elf::DT_RUNPATH);
 
         let strings = self.strings();
+        let blind = self.blind_spots(&dynamic);
         let hardening = self.hardening(&dynamic, stack_check);
         Ok(Facts {
             arch: self.arch,
@@ -670,7 +817,20 @@ impl<'a> Reader<'a> {
             strings,
             load,
             hardening,
+            blind,
             limitations: self.limitations.into_iter().collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entropy_bounds() {
+        assert_eq!(entropy(&[7; 100]), 0.0);
+        let all: Vec<u8> = (0..=255).collect();
+        assert!((entropy(&all) - 8.0).abs() < 1e-9);
     }
 }

@@ -70,6 +70,15 @@ pub struct Hardening {
     pub stack_protector: Setting<bool>,
 }
 
+/// A property of a file that limits what comparing it can show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlindSpot {
+    pub key: String,
+    pub detail: String,
+    /// How often it occurs, where a rise means something new.
+    pub count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub arch: &'static str,
@@ -80,6 +89,7 @@ pub struct Facts {
     pub strings: Vec<Item>,
     pub load: Vec<LoadEntry>,
     pub hardening: Hardening,
+    pub blind: Vec<BlindSpot>,
     /// What could not be read, in words.
     pub limitations: Vec<String>,
 }

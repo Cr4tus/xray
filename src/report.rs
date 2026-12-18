@@ -71,6 +71,18 @@ pub fn text(report: &Report, verbose: bool) -> String {
             report.noise.len()
         );
     }
+    if !report.blind.is_empty() {
+        out.push_str("\nBlind spots in the new file:\n");
+        for b in &report.blind {
+            let mark = if b.new { " (new)" } else { "" };
+            let _ = writeln!(
+                out,
+                "  {}{mark}: {}",
+                printable(&b.key),
+                printable(&b.detail)
+            );
+        }
+    }
     if !report.limitations.is_empty() {
         out.push_str("\nCould not see:\n");
         for l in &report.limitations {
@@ -147,6 +159,15 @@ pub fn json(report: &Report, verbose: bool) -> String {
         }));
         let _ = write!(out, ",\"noise\":{noise}");
     }
+    let blind = array(report.blind.iter().map(|b| {
+        format!(
+            "{{\"key\":{},\"detail\":{},\"new\":{}}}",
+            quote(&b.key),
+            quote(&b.detail),
+            b.new
+        )
+    }));
+    let _ = write!(out, ",\"blind_spots\":{blind}");
     let limitations = array(report.limitations.iter().map(|l| quote(l)));
     let _ = write!(out, ",\"limitations\":{limitations}}}");
     out

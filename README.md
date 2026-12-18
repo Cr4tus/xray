@@ -23,6 +23,7 @@ The exit status is 0 when the comparison ran, whatever it found, and 2 when it c
 - New `DT_NEEDED` libraries, and `RPATH` or `RUNPATH` entries added or removed.
 - Lost PIE, RELRO, BIND_NOW, non-executable stack or stack protector.
 - New code that runs on load: `DT_INIT`, `.preinit_array`, `.init_array` and IFUNC resolvers.
+- Blind spots of the new file, marked when the old one did not have them: direct system call instructions, static linking, missing symbols or section headers, writable and executable segments, high-entropy (packed or encrypted) data, and `dlopen` or `dlsym`.
 
 ## Build noise
 
@@ -44,7 +45,8 @@ These rules can hide a real change. A URL whose only change is a version number 
 - The kind of a string is guessed from its shape. A constant such as `ENABLE_SESSION` is reported as an environment variable name.
 - Strings are ASCII runs of four or more characters in loaded data that is not executable. Strings built at run time, encrypted, UTF-16 or stored in code are not seen. Rust and Go strings are not NUL-terminated, so neighbouring strings can run together.
 - Section headers decide which data is scanned for strings. A file whose headers misdescribe its contents can hide strings.
-- Static binaries have no imports to compare. Direct system calls, `dlsym` targets and packed code are not analysed.
+- Static binaries have no imports to compare. Direct system calls, `dlsym` targets and packed code are reported as blind spots, not analysed.
+- Code is read in order from the start of each section, so data mixed into x86-64 code can be misread. Packing is guessed from entropy alone.
 - Functions without names (static functions in stripped files) cannot be matched between builds. Only a rise in their number is reported, and all of them are listed.
 - Android packed relocations are not read.
 - Nothing says which function uses a new import or string yet.
