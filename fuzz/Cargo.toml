@@ -1,0 +1,31 @@
+[package]
+name = "xray-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+xray = { path = ".." }
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "classify"
+path = "fuzz_targets/classify.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "capabilities"
+path = "fuzz_targets/capabilities.rs"
+test = false
+doc = false

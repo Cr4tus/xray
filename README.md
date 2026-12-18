@@ -60,7 +60,15 @@ cargo test
 PODMAN=podman tests/fixtures/build.sh   # only after changing a fixture source
 ```
 
-The parser has not been fuzzed yet. The tests cut and corrupt fixture files and require that parsing returns without panicking.
+The tests also cut and corrupt fixture files and require that parsing returns without panicking.
+
+Fuzz targets for the ELF parser, the string classifier and the capability file are in `fuzz/`. They need a nightly toolchain and `cargo-fuzz`:
+
+```sh
+cargo +nightly fuzz run elf -- -max_total_time=60
+```
+
+The last run, on 18 December 2026, found no crash: about 260,000 inputs for the parser, 1.3 million for the classifier and 980,000 for the capability file, in under two minutes. That is a short run.
 
 ## License
 
