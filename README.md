@@ -6,6 +6,10 @@ It is a review aid for dependency and package updates. It is not a malware detec
 
 Status: milestone 3. ELF only, x86-64 and AArch64.
 
+## Measured
+
+On twelve ordinary library updates, xray reported 105 new facts where malcontent reported 7 added behaviours. 64 of the 105 are guessed environment variable names, and the noise removal rules removed nothing. For the xz 5.6.1 backdoor, xray shows four neutral facts, including the two IFUNC resolvers the backdoor relies on, while malcontent's signatures flag it as critical. Full tables, the method and the timings are in [`docs/results.md`](docs/results.md).
+
 ## Use
 
 ```sh
@@ -94,6 +98,10 @@ These rules can hide a real change. A URL whose only change is a version number 
 - Functions without names (static functions in stripped files) cannot be matched between builds. Only a rise in their number is reported, and all of them are listed.
 - Android packed relocations are not read.
 The report prints a "Could not see" section for the cases the tool can detect.
+
+## Benchmarks
+
+`XRAY_BENCH_DIR=dir cargo bench` times parsing, comparing and tracing on `dir/old` and `dir/new`, for `libcrypto.so.3` and `libLLVM.so`.
 
 ## Test
 
