@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
 use xray::capability::{Capabilities, DEFAULT};
-use xray::{diff, parse, report};
+use xray::{diff, parse, report, sarif};
 
 static TABLE: LazyLock<Option<Capabilities>> = LazyLock::new(|| Capabilities::parse(DEFAULT).ok());
 
@@ -21,7 +21,10 @@ fuzz_target!(|data: &[u8]| {
     empty.runpath.clear();
     empty.strings.clear();
     empty.load.clear();
+    empty.blind.clear();
+    empty.limitations.clear();
     let found = diff::diff(&empty, &facts, table);
     let _ = report::text(&found, true);
     let _ = report::json(&found, true);
+    let _ = sarif::sarif(&found, "old", "new");
 });
