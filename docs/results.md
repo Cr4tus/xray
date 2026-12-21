@@ -92,6 +92,12 @@ xray reports three unnamed `init_array` functions, because their number went fro
 
 malcontent raises the file from LOW to CRITICAL. Three signature rules written for this backdoor match (`signature_bkdr_xzutil`, `craiu_unk_liblzma`, `elastic/xzbackdoor`), and `discover/process/runtime_deps` is added for `__tls_get_addr`. It reports no change for the control. **For this case malcontent is clearly the better tool.** Its signatures were written after the backdoor was found, so this does not show what either tool would have caught at the time.
 
+## Existing exports that reach old imports
+
+On 12 Alpine library pairs (arm64 builds of c-ares, FreeType, HarfBuzz, ncurses, libstdc++, librsvg, GLib, libgpg-error, libuv, libwebp, libffi and libunistring, from Alpine 3.19 or 3.21 to 3.22, fetched on 21 December 2026), the `reach` finding appeared 12 times in 4 of the pairs and not at all in the other 8. c-ares had 7 (`ares_reinit` now reaches `pthread_create`, `ares_getnameinfo` reaches `fopen`, `stat` and `getenv`, three exports reach `getrandom`, `rand` and `srand`), libstdc++ had 2 (`openat` and `fdopendir`), libuv had 2 (`fchmod` and `syscall`) and librsvg had 1, `write` reached from 43 of 50 exports, which is marked wide. These are the same imports that a hand-made prototype found in an earlier trial. The pairs are not the original x86-64 ones, so the counts are not comparable with the table above. Nobody has checked whether each finding is a real behaviour change; they are reports of a new route.
+
+In the same run, 2 findings were listed lower as strings that reach no matching call (see the README), both in libunistring, out of 94 findings in all.
+
 ## Speed
 
 Recorded before any optimisation. rustc 1.100.1, `cargo bench`, ten samples.
@@ -106,6 +112,8 @@ The whole command on the LLVM pair took 2.8 s and 403 MB of memory. The diff col
 A [flame graph](flamegraph.svg) of that run, recorded before the rule about variable names was added, has about 2,800 samples at 997 Hz. The largest shares of self time are decoding AArch64 while tracing (17% in xray's own loop and 12% in the decoder), parsing (15%), the rest of tracing (8%) and one ordered-map lookup (6%).
 
 Running the profiler needed `kernel.perf_event_paranoid` lowered to 1 in the VM for the recording, and a container with `PERFMON`, `SYS_ADMIN` and SELinux labelling off.
+
+The reach comparison reads the code of both files again, so a comparison with it takes longer. Whole-command times on this arm64 laptop, before and after adding it, each a single run: libcrypto 0.09 s and 22 MB became 0.17 s and 28 MB, libstdc++ 0.04 s and 11 MB became 0.09 s and 16 MB, and LLVM 19 (144 MB, compared with an identical copy) 1.1 s and 375 MB became 3.9 s and 561 MB.
 
 ## Reproduce
 

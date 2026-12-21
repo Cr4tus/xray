@@ -1,0 +1,6 @@
+# sink: imported symbols that take a file name, an address or a command. Used to
+# judge whether a string that looks like one is ever passed to such a function.
+# Names are matched after folding variants such as open64 into open.
+file: open openat fopen freopen creat stat lstat fstat fstatat __xstat __lxstat __fxstatat access faccessat euidaccess eaccess readlink readlinkat realpath opendir fdopendir scandir glob ftw nftw fts_open chdir unlink unlinkat rmdir rename renameat renameat2 mkdir mkdirat mkfifo mknod chmod fchmodat chown lchown fchownat truncate symlink symlinkat link linkat utime utimes utimensat statx statfs statvfs mkstemp mkdtemp getxattr setxattr listxattr dlopen dlmopen mount umount2 chroot
+network: socket connect bind sendto getaddrinfo getnameinfo gethostbyname gethostbyname2 gethostbyaddr inet_pton inet_aton inet_addr inet_ntop curl_easy_setopt curl_url_set BIO_new_connect BIO_set_conn_hostname SSL_connect uv_getaddrinfo uv_tcp_connect uv_ip4_addr uv_ip6_addr
+exec: execl execle execlp execv execve execveat execvp execvpe fexecve posix_spawn posix_spawnp system popen wordexp

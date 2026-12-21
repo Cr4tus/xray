@@ -18,7 +18,7 @@ concurrency:
 env:
   # Keep in step with the image in ci/check.sh. A newer Clippy can add lints,
   # so the version changes only in a commit that also fixes what it reports.
-  RUST_VERSION: 1.95.0
+  RUST_VERSION: 1.100.1
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 

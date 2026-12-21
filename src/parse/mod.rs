@@ -2,7 +2,9 @@
 
 pub mod elf;
 
-use crate::model::{Facts, Target, Trace};
+use std::collections::BTreeSet;
+
+use crate::model::{Facts, Reach, Target, Trace};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParseError(pub String);
@@ -21,6 +23,14 @@ pub trait BinaryParser {
     fn parse(&self, data: &[u8]) -> Result<Facts, ParseError>;
     /// The users of each target, in the same order.
     fn trace(&self, data: &[u8], targets: &[Target]) -> Result<Trace, ParseError>;
+    /// Which exports reach the imports in `wanted` (plain names), by direct
+    /// calls. With `baseline`, examples are kept for what it did not reach.
+    fn reach(
+        &self,
+        data: &[u8],
+        wanted: &BTreeSet<String>,
+        baseline: Option<&Reach>,
+    ) -> Result<Reach, ParseError>;
 }
 
 fn parser(data: &[u8]) -> Result<&'static dyn BinaryParser, ParseError> {
@@ -37,6 +47,14 @@ pub fn parse(data: &[u8]) -> Result<Facts, ParseError> {
 
 pub fn trace(data: &[u8], targets: &[Target]) -> Result<Trace, ParseError> {
     parser(data)?.trace(data, targets)
+}
+
+pub fn reach(
+    data: &[u8],
+    wanted: &BTreeSet<String>,
+    baseline: Option<&Reach>,
+) -> Result<Reach, ParseError> {
+    parser(data)?.reach(data, wanted, baseline)
 }
 
 #[cfg(test)]

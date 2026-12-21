@@ -33,6 +33,31 @@ For each new import and string, the report names up to three functions that refe
 - "No reference found in the code" means this analysis found none. It does not mean the value is unused.
 - Stripped files take function starts from the unwind table (`.eh_frame_hdr`), and unnamed functions appear as `fn@0x...`.
 
+## Existing exports that reach an old import
+
+When the new file imports nothing new but an exported function can now get to an import that both files have, xray reports it as a `reach` finding, once per import:
+
+```text
+  reach           pthread_create  [.dynsym @ 0x1228] - now reachable from 1 export by direct calls: ares_reinit; path: ares_reinit -> fn@0x2b360 -> pthread_create
+```
+
+- Only imports that have a capability in [`data/capabilities.txt`](data/capabilities.txt), or are in the short list in [`data/reach.txt`](data/reach.txt) (`fopen`, `openat`, `getrandom`, `pthread_create`, `syscall` and similar), are followed. Edit that file to change the list. Memory and string functions, assertion and stack protector hooks are not in it.
+- Only direct calls and jumps are followed, as for the call paths above. A new route through a pointer is not seen.
+- Names are matched after the alias rule, so `fopen64` and `fopen` are one import. Weak imports and data symbols are not followed. Exports are the defined functions in the dynamic symbol table, so stripped files work.
+- Only exports that both files have are compared. A new export that reaches an old import is not reported by this rule.
+- When at least 8 exports gain an import, and they are a quarter or more of the exports both files have, the finding is marked wide and sorted below the others. It is labelled "lower priority" and still listed, because that pattern is usually an abort or error path that most of a library ends up in. It can also hide a real change.
+- It is a finding like the others: `--policy` needs it covered (`accept reach "fopen" "reason"`), `--fail-on` matches it by the import's capability, and JSON and SARIF carry it as kind `reach`. JSON has a `wide` field on every finding.
+- A change of compiler flags alone, such as `-fstack-protector-all`, produces no `reach` finding. The fixture `flagsonly` tests that.
+- If either file is linked statically or was only partly read, the comparison is skipped and the report says so.
+
+## Strings listed lower
+
+A new URL, IP address, file path or shell command is listed in a separate section, "Unreferenced or not reaching a matching call", when the trace shows one of two things: no function references it and it is not stored in data, or no function using it reaches by direct calls an import that takes that kind of string. The imports are listed in [`data/sinks.txt`](data/sinks.txt): file calls such as `open`, `fopen` and `stat`, network calls such as `connect` and `getaddrinfo`, and `exec` and `system`. A function that makes a call through a pointer counts as reaching any of them, because where that call goes is not known.
+
+This only moves a string down the page. It is still a finding, it is counted and failed on by `--policy` and `--fail-on` exactly as before, and in JSON it carries `"demoted":"unreferenced"` or `"demoted":"no-matching-call"` (`null` otherwise). Nothing is left out of the output.
+
+Strings are left where they are when the trace could not judge: static files, files that were only partly read, and strings also stored in data. A string passed to a function of another library, or to a file call that is not in `data/sinks.txt`, is demoted wrongly. A function that tail-jumps through a pointer is not seen as making an indirect call. Names of environment variables are not moved by this rule; the `environment-not-read` rule below applies to them as before.
+
 ## Policy and exit status
 
 | Status | Meaning |
@@ -66,7 +91,10 @@ With `--policy` alone, a blind spot that the old file did not have also fails th
 
 ## What it reports
 
+Findings are listed in an order that puts what matters first: new imports that have a capability, load-time code, lost hardening, new needed libraries, then new `RPATH` or `RUNPATH` entries. After a line "Also new:" come imports without a capability, strings and removed search paths. The order is fixed by kind and carries no score, nothing is hidden by it, and JSON and SARIF list findings in the same order.
+
 - New imported symbols, grouped into capabilities by [`data/capabilities.txt`](data/capabilities.txt).
+- Existing exports that can now reach an import the old file already had, for imports that matter (see above).
 - New URLs, IP addresses, file paths, environment variable names and shell commands.
 - New `DT_NEEDED` libraries, and `RPATH` or `RUNPATH` entries added or removed.
 - Lost PIE, RELRO, BIND_NOW, non-executable stack or stack protector.

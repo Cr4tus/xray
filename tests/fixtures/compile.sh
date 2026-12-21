@@ -17,10 +17,22 @@ build() {
 build_arch() {
     arch=$1
     for case in url ip path env command network process filesystem privileges \
-        dlopen mprotect initarray ifunc rebuild; do
+        dlopen mprotect initarray ifunc rebuild sinks; do
         build $arch $case old $case.c
         build $arch $case new $case.c -DNEW
     done
+
+    # An existing export newly reaches imports the old file already had.
+    build $arch newreach old newreach.c
+    build $arch newreach new newreach.c -DNEW
+    build $arch newreach-stripped old newreach.c -Wl,-s
+    build $arch newreach-stripped new newreach.c -DNEW -Wl,-s
+    # Most exports newly reach `write`, as when an error path is added.
+    build $arch widereach old widereach.c
+    build $arch widereach new widereach.c -DNEW
+    # Only compiler flags differ, so no export reaches anything new.
+    build $arch flagsonly old newreach.c -DNEW
+    build $arch flagsonly new newreach.c -DNEW -O2 -fstack-protector-all
 
     # The addition of `initarray`, at different addresses.
     build $arch moved old initarray.c

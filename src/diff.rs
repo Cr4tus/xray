@@ -6,6 +6,7 @@ use crate::capability::Capabilities;
 use crate::classify::{Class, classify};
 use crate::model::{Facts, Item, LoadEntry, Pie, Relro, Setting, Target, Trace, Usage};
 use crate::noise;
+use crate::sinks;
 
 /// Whether a policy covers a finding.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +27,26 @@ pub fn identity(kind: &str, value: &str) -> String {
     }
 }
 
+/// Why a string is listed below the others. It is still a finding: it counts
+/// for the policy and for `--fail-on` as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Demotion {
+    /// No function references it, and it is not stored in data.
+    Unreferenced,
+    /// No function using it reaches, by direct calls, an import that takes
+    /// that kind of string.
+    NoMatchingCall,
+}
+
+impl Demotion {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unreferenced => "unreferenced",
+            Self::NoMatchingCall => "no-matching-call",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub kind: &'static str,
@@ -43,6 +64,11 @@ pub struct Finding {
     pub places: Vec<u64>,
     /// Who references it. Set for imports and strings by [`locate`].
     pub usage: Option<Usage>,
+    /// Set by [`locate`] for a string the tracing could judge.
+    pub demoted: Option<Demotion>,
+    /// A `reach` finding for an import that very many exports gain, which
+    /// looks like an abort or error path. It is listed lower, not hidden.
+    pub wide: bool,
 }
 
 /// Something the comparison could not look into.
@@ -91,6 +117,8 @@ fn finding(kind: &'static str, item: &Item) -> Finding {
         fails: false,
         places: vec![],
         usage: None,
+        demoted: None,
+        wide: false,
     }
 }
 
@@ -256,6 +284,8 @@ fn load(old: &Facts, new: &Facts, report: &mut Report) {
         fails: false,
         places: vec![],
         usage: None,
+        demoted: None,
+        wide: false,
     };
     let mut names: BTreeMap<(&str, Option<&str>), usize> = BTreeMap::new();
     for entry in &old.load {
@@ -296,6 +326,8 @@ fn hardening(old: &Facts, new: &Facts, report: &mut Report) {
             fails: false,
             places: vec![],
             usage: None,
+            demoted: None,
+            wide: false,
             value,
             section: section.into(),
             offset,
@@ -384,7 +416,34 @@ fn blind_spots(old: &Facts, new: &Facts, report: &mut Report) {
     }
 }
 
+/// Findings with a lower rank come first. Ranks 0 to 5 are the things a reviewer
+/// should read before anything else; the rest follow. It orders output only: it
+/// is not a score and nothing is hidden by it.
+pub fn rank(finding: &Finding) -> u8 {
+    match finding.kind {
+        "import" if finding.capability.is_some() => 0,
+        "reach" if !finding.wide => 1,
+        "load-time-code" => 2,
+        "hardening" => 3,
+        "library" => 4,
+        "runpath" | "rpath" => 5,
+        _ if finding.demoted.is_some() => 7,
+        _ => 6,
+    }
+}
+
+/// Whether a finding is in the group that is read first.
+pub fn matters(finding: &Finding) -> bool {
+    rank(finding) < 6
+}
+
 impl Report {
+    /// Put findings that matter first. The sort is stable, so findings of one
+    /// rank keep the order they were found in.
+    pub fn order(&mut self) {
+        self.findings.sort_by_key(rank);
+    }
+
     /// How many findings and blind spots fail the run.
     pub fn failures(&self) -> usize {
         self.findings.iter().filter(|f| f.fails).count()
@@ -408,6 +467,32 @@ fn drop_unread_names(report: &mut Report) {
         rule: noise::NOT_READ,
         old: None,
     }));
+}
+
+/// List a string below the others when the tracing shows that nothing uses it,
+/// or that nothing using it reaches a call that takes such a string. Strings
+/// stored in data, and files the tracing could not fully read, are left alone.
+fn demote(report: &mut Report) {
+    for f in &mut report.findings {
+        let (Some(class), Some(usage)) = (Class::from_label(f.kind), &f.usage) else {
+            continue;
+        };
+        if usage.from_data {
+            continue;
+        }
+        let matched = match sinks::relevant(class) {
+            Some(wanted) => usage
+                .reaches
+                .map(|r| wanted.iter().any(|&sink| r.get(sink))),
+            None => usage.reads_environment,
+        };
+        f.demoted = match matched {
+            None => None,
+            Some(_) if usage.total == 0 => Some(Demotion::Unreferenced),
+            Some(false) => Some(Demotion::NoMatchingCall),
+            Some(true) => None,
+        };
+    }
 }
 
 /// Fill in who references each new import and string. `trace` is given what to
@@ -439,6 +524,8 @@ pub fn locate<E>(
     if filter {
         drop_unread_names(report);
     }
+    demote(report);
+    report.order();
     for message in traced.limitations {
         let listed = format!("tracing: {message}");
         if !report.limitations.contains(&listed) {
@@ -492,6 +579,7 @@ pub fn compare(old: &Facts, new: &Facts, capabilities: &Capabilities, filter: bo
     hardening(old, new, &mut report);
     load(old, new, &mut report);
     strings(old, new, filter, &mut report);
+    report.order();
     blind_spots(old, new, &mut report);
     for (side, facts) in [("old", old), ("new", new)] {
         let listed = facts.limitations.iter().map(|l| format!("{side}: {l}"));
@@ -696,6 +784,98 @@ mod tests {
             assert_eq!(report.findings.len(), kept, "{reads:?} {filter}");
             assert_eq!(report.noise.len(), 1 - kept);
         }
+    }
+
+    #[test]
+    fn findings_that_matter_come_first_and_nothing_is_hidden() {
+        let (mut old, mut new) = (facts(), facts());
+        old.needed = items(&["libc.so.6"]);
+        new.needed = items(&["libc.so.6", "libz.so.1"]);
+        new.runpath = items(&["/added"]);
+        new.imports = items(&["puts", "connect"]);
+        new.strings = items(&["/etc/passwd"]);
+        new.load = vec![entry(Some("a"), 1)];
+        new.hardening.relro = set(Relro::None);
+        let report = run(&old, &new);
+        let kinds: Vec<_> = report.findings.iter().map(|f| f.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                "import",
+                "load-time-code",
+                "hardening",
+                "library",
+                "runpath",
+                "import",
+                "file-path"
+            ]
+        );
+        assert_eq!(report.findings[0].value, "connect");
+        assert_eq!(report.findings[5].value, "puts");
+        let (first, rest): (Vec<_>, Vec<_>) = report.findings.iter().partition(|f| matters(f));
+        assert_eq!((first.len(), rest.len()), (5, 2));
+    }
+
+    #[test]
+    fn strings_are_demoted_only_when_the_tracing_could_judge() {
+        use crate::model::Reaches;
+        let none = Reaches::default();
+        let file = Reaches { file: true, ..none };
+        let usage = |total, from_data, reaches| Usage {
+            total,
+            from_data,
+            reaches,
+            ..Usage::default()
+        };
+        let cases = [
+            // Used, and a function using it reaches a file call.
+            (usage(1, false, Some(file)), None),
+            // Used, and none of its users reaches one.
+            (usage(1, false, Some(none)), Some(Demotion::NoMatchingCall)),
+            (usage(0, false, Some(none)), Some(Demotion::Unreferenced)),
+            // Also stored in data, or a file that could not be judged.
+            (usage(1, true, Some(none)), None),
+            (usage(0, true, Some(none)), None),
+            (usage(0, false, None), None),
+        ];
+        for (usage, expected) in cases {
+            let mut new = facts();
+            new.strings = items(&["/var/lib/demo/state"]);
+            let mut report = run(&facts(), &new);
+            let traced: Result<Trace, ()> = Ok(Trace {
+                usages: vec![usage.clone()],
+                limitations: vec![],
+            });
+            locate(&mut report, true, |_| traced).unwrap();
+            assert_eq!(report.findings.len(), 1, "{usage:?}");
+            assert_eq!(report.findings[0].demoted, expected, "{usage:?}");
+            // Nothing is dropped or removed from the failing count.
+            assert!(report.noise.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_demoted_string_sorts_after_the_rest() {
+        use crate::model::Reaches;
+        let mut new = facts();
+        new.strings = items(&["/var/lib/demo/state", "SOME_NAME_X"]);
+        new.imports = items(&["puts"]);
+        let mut report = run(&facts(), &new);
+        let quiet = Usage {
+            total: 1,
+            reaches: Some(Reaches::default()),
+            reads_environment: Some(true),
+            ..Usage::default()
+        };
+        let traced: Result<Trace, ()> = Ok(Trace {
+            usages: vec![Usage::default(), quiet.clone(), quiet],
+            limitations: vec![],
+        });
+        locate(&mut report, true, |_| traced).unwrap();
+        let order: Vec<_> = report.findings.iter().map(|f| f.kind).collect();
+        assert_eq!(order, ["import", "env-var", "file-path"]);
+        assert!(report.findings[2].demoted.is_some());
+        assert!(report.findings[1].demoted.is_none());
     }
 
     #[test]

@@ -1,0 +1,9 @@
+# Imports that are reported when an export of an existing library newly reaches
+# one the old file already imported, in addition to those that have a capability
+# in capabilities.txt. Plain names; variants such as fopen64 are folded in.
+# Names are listed for what the call can do, so common memory and string
+# functions, assertions and stack protector hooks are not here.
+files: open openat fopen fdopen freopen stat lstat statx access faccessat readlink readlinkat realpath opendir fdopendir readdir mkstemp mkdtemp tmpfile dup2 dup3 pipe pipe2 flock fcntl
+random: getrandom getentropy random srandom rand srand arc4random arc4random_buf
+threads: pthread_create thrd_create pthread_kill
+system: syscall kill raise sigaction signal getpwnam getpwuid getuid geteuid gethostname uname sysinfo
