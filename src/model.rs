@@ -1,5 +1,7 @@
 //! Format-independent facts read from one binary.
 
+use std::collections::BTreeMap;
+
 /// Something found in a file, with where it was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -192,5 +194,29 @@ pub struct Facts {
     pub hardening: Hardening,
     pub blind: Vec<BlindSpot>,
     /// What could not be read, in words.
+    pub limitations: Vec<String>,
+}
+
+/// How many exports [`Reach`] gives paths for, for each import.
+pub const MAX_EXAMPLES: usize = 3;
+
+/// Which exported functions reach which imports by direct calls only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Names of the exported functions, sorted.
+    pub exports: Vec<String>,
+    /// Plain names of the imports that were followed: present, not weak and
+    /// not data.
+    pub followed: Vec<String>,
+    /// Plain import name to the sorted indexes in `exports` that reach it.
+    pub reaching: BTreeMap<String, Vec<u32>>,
+    /// Plain import name to some exports that reach it but did not in the
+    /// baseline file given when this was made, each with its call path. The
+    /// path ends at the import. Only exports the baseline also has are listed.
+    pub examples: BTreeMap<String, Vec<(u32, Vec<String>)>>,
+    /// Whether the file let this be judged: it is linked dynamically and was
+    /// read in full.
+    pub complete: bool,
+    /// What could not be followed, in words.
     pub limitations: Vec<String>,
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use xray::capability::{Capabilities, DEFAULT};
-use xray::{diff, parse};
+use xray::{diff, parse, reach};
 
 const LIBRARIES: [&str; 2] = ["libcrypto.so.3", "libLLVM.so"];
 
@@ -38,6 +38,13 @@ fn benches(c: &mut Criterion) {
                 |mut found| diff::locate(&mut found, true, |t| parse::trace(black_box(&new), t)),
                 criterion::BatchSize::PerIteration,
             );
+        });
+        let wanted = reach::candidates(&before, &after, &table);
+        group.bench_function("reach", |b| {
+            b.iter(|| {
+                let was = parse::reach(black_box(&old), &wanted, None);
+                parse::reach(black_box(&new), &wanted, was.as_ref().ok())
+            });
         });
         group.finish();
         println!("{name}: {} findings", report.findings.len());

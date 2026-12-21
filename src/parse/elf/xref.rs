@@ -12,8 +12,9 @@ use object::elf;
 use object::read::ReadRef;
 use object::read::elf::{FileHeader, ProgramHeader, Sym};
 
-use super::{MAX_STRING_LEN, Reader};
-use crate::model::{Reaches, Root, Sink, Target, Trace, Usage, Use};
+use super::{Dynamic, MAX_STRING_LEN, Reader};
+use crate::model::{MAX_EXAMPLES, Reach, Reaches, Root, Sink, Target, Trace, Usage, Use};
+use crate::noise::canonical_symbol;
 use crate::sinks;
 use decode::{Event, Machine};
 
@@ -36,6 +37,23 @@ const ENVIRONMENT: &[&str] = &[
 ];
 /// Longest call path followed.
 const MAX_DEPTH: usize = 64;
+
+/// What reading the code found, for [`Reader::trace`] and [`Reader::reach`].
+struct Built {
+    dynamic: Dynamic,
+    graph: Graph,
+    /// Per target, then one for the environment and one per sink, the
+    /// functions that use it directly.
+    users: Vec<BTreeSet<u64>>,
+    exported: BTreeSet<u64>,
+    /// Exported functions with their names, in symbol order.
+    exports: Vec<(String, u64)>,
+    loaded: BTreeSet<u64>,
+    fixed: bool,
+    in_data: BTreeSet<usize>,
+    /// Functions that call through a pointer.
+    indirect: BTreeSet<u64>,
+}
 
 /// Address ranges being looked for, each pointing at its targets.
 #[derive(Default)]
@@ -110,6 +128,25 @@ impl Graph {
         seen
     }
 
+    /// For `seeds` and every function that reaches one by direct calls, the
+    /// next function on a shortest route to a seed (`None` for a seed).
+    fn toward(
+        callers: &BTreeMap<u64, Vec<u64>>,
+        seeds: &BTreeSet<u64>,
+    ) -> BTreeMap<u64, Option<u64>> {
+        let mut next: BTreeMap<u64, Option<u64>> = seeds.iter().map(|&s| (s, None)).collect();
+        let mut queue: VecDeque<u64> = seeds.iter().copied().collect();
+        while let Some(at) = queue.pop_front() {
+            for &from in callers.get(&at).into_iter().flatten() {
+                next.entry(from).or_insert_with(|| {
+                    queue.push_back(from);
+                    Some(at)
+                });
+            }
+        }
+        next
+    }
+
     fn path(&self, parent: &BTreeMap<u64, Option<u64>>, mut at: u64) -> Vec<String> {
         let mut path = vec![self.name(at)];
         while let Some(&Some(up)) = parent.get(&at) {
@@ -170,7 +207,8 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
-    pub(super) fn trace(mut self, targets: &[Target]) -> Trace {
+    /// Read the code and find who uses each target, as [`Built`].
+    fn build(&mut self, targets: &[Target]) -> Built {
         let dynamic = self.dynamic();
         let relocations = self.relocations(&dynamic);
         let symbols = self.dynamic_symbols(&dynamic, &relocations);
@@ -305,6 +343,7 @@ impl<'a> Reader<'a> {
         // Names and starts of functions.
         let mut starts: BTreeSet<u64> = self.unwind_starts().into_iter().collect();
         let mut exported = BTreeSet::new();
+        let mut exports = Vec::new();
         for (symbol, _) in &symbols {
             if symbol.st_shndx(LE) != elf::SHN_UNDEF && symbol.st_info().st_type() == elf::STT_FUNC
             {
@@ -312,6 +351,7 @@ impl<'a> Reader<'a> {
                 exported.insert(address);
                 let name = self.dynamic_name(&dynamic, u64::from(symbol.st_name(LE)));
                 if let Some(name) = name.filter(|n| !n.is_empty()) {
+                    exports.push((name.clone(), address));
                     graph.names.insert(address, name);
                 }
             }
@@ -421,6 +461,32 @@ impl<'a> Reader<'a> {
             }
         }
 
+        Built {
+            dynamic,
+            graph,
+            users,
+            exported,
+            exports,
+            loaded,
+            fixed,
+            in_data,
+            indirect,
+        }
+    }
+
+    pub(super) fn trace(mut self, targets: &[Target]) -> Trace {
+        let Built {
+            dynamic,
+            graph,
+            mut users,
+            exported,
+            loaded,
+            fixed,
+            in_data,
+            indirect,
+            ..
+        } = self.build(targets);
+        let entry = self.header.e_entry(LE);
         let has_entry = fixed || dynamic.value(elf::DT_FLAGS_1).unwrap_or(0) & elf::DF_1_PIE.0 != 0;
         let entry: BTreeSet<u64> = has_entry.then_some(entry).into_iter().collect();
         let through_pointer = graph.reach(&graph.address_taken);
@@ -515,6 +581,119 @@ impl<'a> Reader<'a> {
             usages,
             limitations: self.limitations.into_iter().collect(),
         }
+    }
+
+    /// Which exported functions reach each import in `wanted`, by direct calls.
+    /// Weak imports and imports that are data are not looked at: whether they
+    /// are present at run time is not known, or they are not called.
+    pub(super) fn reach(mut self, wanted: &BTreeSet<String>, baseline: Option<&Reach>) -> Reach {
+        let dynamic = self.dynamic();
+        let relocations = self.relocations(&dynamic);
+        let symbols = self.dynamic_symbols(&dynamic, &relocations);
+        let mut imports = BTreeSet::new();
+        for (symbol, _) in &symbols {
+            let callable = [elf::STT_NOTYPE, elf::STT_FUNC, elf::STT_GNU_IFUNC]
+                .contains(&symbol.st_info().st_type());
+            if symbol.st_shndx(LE) != elf::SHN_UNDEF
+                || !callable
+                || symbol.st_info().st_bind() == elf::STB_WEAK
+            {
+                continue;
+            }
+            let name = self.dynamic_name(&dynamic, u64::from(symbol.st_name(LE)));
+            if let Some(name) = name.filter(|n| wanted.contains(canonical_symbol(n))) {
+                imports.insert(name);
+            }
+        }
+        let names: Vec<String> = imports.into_iter().collect();
+        let targets: Vec<Target> = names.iter().cloned().map(Target::Import).collect();
+        let built = self.build(&targets);
+        let complete = !built.dynamic.tags.is_empty() && self.limitations.is_empty();
+
+        // Exported names, sorted, one address each.
+        let mut exports = built.exports;
+        exports.sort();
+        exports.dedup_by(|a, b| a.0 == b.0);
+        let reach = Reach {
+            followed: names
+                .iter()
+                .map(|n| canonical_symbol(n).to_owned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            exports: exports.iter().map(|(n, _)| n.clone()).collect(),
+            complete,
+            limitations: self.limitations.into_iter().collect(),
+            ..Reach::default()
+        };
+        if !complete || exports.is_empty() {
+            return reach;
+        }
+        let graph = built.graph;
+        let callers = graph.callers();
+        let mut reach = reach;
+        let before = baseline.map(|b| {
+            let had: BTreeSet<&str> = b.exports.iter().map(String::as_str).collect();
+            (b, had)
+        });
+        let plain: BTreeSet<&str> = names.iter().map(|n| canonical_symbol(n)).collect();
+        for import in plain {
+            let direct: BTreeSet<u64> = names
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| canonical_symbol(n) == import)
+                .flat_map(|(i, _)| built.users[i].iter().copied())
+                .collect();
+            let parent = Graph::toward(&callers, &direct);
+            let found: Vec<u32> = exports
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, address))| parent.contains_key(address))
+                .map(|(i, _)| i as u32)
+                .collect();
+            if found.is_empty() {
+                continue;
+            }
+            if let Some((base, had)) = &before {
+                let old: BTreeSet<&str> = base
+                    .reaching
+                    .get(import)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&i| base.exports.get(i as usize))
+                    .map(String::as_str)
+                    .collect();
+                let fresh = found
+                    .iter()
+                    .filter(|&&i| {
+                        let name = exports[i as usize].0.as_str();
+                        had.contains(name) && !old.contains(name)
+                    })
+                    .take(MAX_EXAMPLES);
+                let examples: Vec<(u32, Vec<String>)> = fresh
+                    .map(|&i| {
+                        let (name, address) = &exports[i as usize];
+                        let mut path = vec![name.clone()];
+                        let mut at = *address;
+                        while let Some(&Some(next)) = parent.get(&at) {
+                            if path.len() == MAX_DEPTH {
+                                path.push("...".into());
+                                break;
+                            }
+                            path.push(graph.name(next));
+                            at = next;
+                        }
+                        path.push(import.to_owned());
+                        (i, path)
+                    })
+                    .collect();
+                if !examples.is_empty() {
+                    reach.examples.insert(import.to_owned(), examples);
+                }
+            }
+            reach.reaching.insert(import.to_owned(), found);
+        }
+        reach
     }
 
     fn name_length(&self, offset: u64) -> u64 {

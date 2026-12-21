@@ -148,6 +148,7 @@ mod tests {
             places: vec![],
             usage: None,
             demoted: None,
+            wide: false,
         };
         let spot = |new| Blind {
             key: "stripped".into(),

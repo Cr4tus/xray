@@ -15,7 +15,7 @@ use object::read::elf::{Dyn, FileHeader, ProgramHeader, Rela, SectionHeader, Sym
 
 use super::{BinaryParser, ParseError};
 use crate::model::{BlindSpot, Facts, Hardening, Item, LoadEntry, LoadKind, Pie, Relro, Setting};
-use crate::model::{Target, Trace};
+use crate::model::{Reach, Target, Trace};
 
 type Header = elf::FileHeader64<LE>;
 type Phdr = elf::ProgramHeader64<LE>;
@@ -65,6 +65,15 @@ impl BinaryParser for Elf {
 
     fn trace(&self, data: &[u8], targets: &[Target]) -> Result<Trace, ParseError> {
         Ok(Reader::new(data)?.trace(targets))
+    }
+
+    fn reach(
+        &self,
+        data: &[u8],
+        wanted: &BTreeSet<String>,
+        baseline: Option<&Reach>,
+    ) -> Result<Reach, ParseError> {
+        Ok(Reader::new(data)?.reach(wanted, baseline))
     }
 }
 

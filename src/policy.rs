@@ -11,6 +11,7 @@ use crate::diff::{Report, Status, identity};
 /// Every kind a finding can have.
 pub const KINDS: &[&str] = &[
     "import",
+    "reach",
     "url",
     "ip-address",
     "file-path",
@@ -267,6 +268,7 @@ mod tests {
             places: vec![],
             usage: None,
             demoted: None,
+            wide: false,
         };
         let mut report = Report {
             findings: vec![finding(Some("network")), finding(None)],

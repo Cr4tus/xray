@@ -193,8 +193,10 @@ fn damaged_files_do_not_panic() {
     let paths = ARCHES.map(|a| fixtures().join(a).join("ifunc/new"));
     for path in paths {
         let data = std::fs::read(path).unwrap();
+        let wanted = ["socket", "write", "fopen"].map(str::to_owned).into();
         for end in (0..data.len()).step_by(7) {
             let _ = xray::parse::parse(&data[..end]);
+            let _ = xray::parse::reach(&data[..end], &wanted, None);
         }
         for at in 0..data.len() {
             let mut copy = data.clone();
@@ -202,6 +204,7 @@ fn damaged_files_do_not_panic() {
                 copy[at] = value;
                 let _ = xray::parse::parse(&copy);
             }
+            let _ = xray::parse::reach(&copy, &wanted, None);
         }
     }
 }
@@ -469,5 +472,117 @@ fn a_lower_string_still_counts_for_fail_on_and_the_policy() {
         assert_eq!(out.status.code(), Some(1), "{arch}");
         let json = String::from_utf8(out.stdout).unwrap();
         assert_eq!(json.matches("\"fails\":true").count(), 11, "{arch}");
+    }
+}
+
+/// The `value` of every `reach` finding, from JSON.
+fn reached(arch: &str, case: &str) -> Vec<String> {
+    let json = diff(arch, case, &["--format", "json"]);
+    json.split("{\"kind\":\"reach\",\"value\":\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_export_that_newly_reaches_an_old_import_is_reported() {
+    for arch in ARCHES {
+        // `getrandom` is imported in both files but no export gains it, and the
+        // weak `getenv` is never followed.
+        assert_eq!(
+            reached(arch, "newreach"),
+            ["connect", "fopen", "socket"],
+            "{arch}"
+        );
+        let out = diff(arch, "newreach", &[]);
+        assert!(
+            out.contains("connect  [.dynsym @ 0x2a8] (network) - now reachable from 1 export by direct calls: send_data; path: send_data -> helper -> connect"),
+            "{arch}: {out}"
+        );
+        // Nothing here is a new import or a string, so only these are listed.
+        assert!(out.contains("New in the second file (3):"), "{arch}: {out}");
+        assert!(
+            !out.contains("getrandom") && !out.contains("getenv"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn a_change_of_compiler_flags_alone_reaches_nothing() {
+    for arch in ARCHES {
+        assert_eq!(reached(arch, "flagsonly"), Vec::<String>::new(), "{arch}");
+        assert_eq!(reached(arch, "nochange"), Vec::<String>::new(), "{arch}");
+    }
+}
+
+#[test]
+fn a_wide_gain_is_labelled_lower_priority_not_hidden() {
+    for arch in ARCHES {
+        assert_eq!(reached(arch, "widereach"), ["write"], "{arch}");
+        let out = diff(arch, "widereach", &[]);
+        assert!(
+            out.contains("lower priority: now reachable from 12 of 13 exports"),
+            "{arch}: {out}"
+        );
+        let json = diff(arch, "widereach", &["--format", "json"]);
+        assert!(json.contains("\"wide\":true"), "{arch}: {json}");
+        let json = diff(arch, "newreach", &["--format", "json"]);
+        assert!(!json.contains("\"wide\":true"), "{arch}: {json}");
+    }
+}
+
+#[test]
+fn reach_findings_follow_the_policy_and_fail_on_like_other_kinds() {
+    for arch in ARCHES {
+        let (code, lines) = gated(arch, "newreach", "", &["--format", "accept"]);
+        assert_eq!(code, 1, "{arch}: {lines}");
+        assert!(lines.contains("accept reach \"fopen\" \"\"\n"), "{lines}");
+        // A capability covers the reach of its imports, and a reviewed entry
+        // covers one that has none.
+        let policy = "expect capability network\naccept reach \"fopen\" \"reviewed\"\n";
+        assert_eq!(gated(arch, "newreach", policy, &[]).0, 0, "{arch}");
+        let dir = fixtures().join(arch).join("newreach");
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        let run = |on: &str| {
+            let args = [
+                "diff",
+                old.to_str().unwrap(),
+                new.to_str().unwrap(),
+                "--fail-on",
+                on,
+            ];
+            xray(&args).status.code()
+        };
+        assert_eq!(run("network"), Some(1), "{arch}");
+        assert_eq!(run("privileges"), Some(0), "{arch}");
+    }
+}
+
+#[test]
+fn sarif_carries_the_reach_kind() {
+    for arch in ARCHES {
+        let sarif = diff(arch, "newreach", &["--format", "sarif"]);
+        assert!(sarif.contains("{\"id\":\"reach\"}"), "{arch}");
+        assert!(sarif.contains("\"ruleId\":\"reach\""), "{arch}");
+        assert!(
+            sarif.contains("New reach: connect (capability: network) - now reachable"),
+            "{arch}"
+        );
+    }
+}
+
+#[test]
+fn reach_is_found_in_stripped_files_through_dynamic_symbols() {
+    for arch in ARCHES {
+        let out = diff(arch, "newreach-stripped", &[]);
+        assert!(out.contains("stripped: no symbol table"), "{arch}: {out}");
+        assert_eq!(
+            reached(arch, "newreach-stripped"),
+            ["connect", "fopen", "socket"],
+            "{arch}"
+        );
+        // Local functions have no names, so a path can show an address.
+        assert!(out.contains("path: send_data -> fn@0x"), "{arch}: {out}");
     }
 }

@@ -66,6 +66,9 @@ pub struct Finding {
     pub usage: Option<Usage>,
     /// Set by [`locate`] for a string the tracing could judge.
     pub demoted: Option<Demotion>,
+    /// A `reach` finding for an import that very many exports gain, which
+    /// looks like an abort or error path. It is listed lower, not hidden.
+    pub wide: bool,
 }
 
 /// Something the comparison could not look into.
@@ -115,6 +118,7 @@ fn finding(kind: &'static str, item: &Item) -> Finding {
         places: vec![],
         usage: None,
         demoted: None,
+        wide: false,
     }
 }
 
@@ -281,6 +285,7 @@ fn load(old: &Facts, new: &Facts, report: &mut Report) {
         places: vec![],
         usage: None,
         demoted: None,
+        wide: false,
     };
     let mut names: BTreeMap<(&str, Option<&str>), usize> = BTreeMap::new();
     for entry in &old.load {
@@ -322,6 +327,7 @@ fn hardening(old: &Facts, new: &Facts, report: &mut Report) {
             places: vec![],
             usage: None,
             demoted: None,
+            wide: false,
             value,
             section: section.into(),
             offset,
@@ -410,24 +416,25 @@ fn blind_spots(old: &Facts, new: &Facts, report: &mut Report) {
     }
 }
 
-/// Findings with a lower rank come first. Ranks 0 to 4 are the things a reviewer
+/// Findings with a lower rank come first. Ranks 0 to 5 are the things a reviewer
 /// should read before anything else; the rest follow. It orders output only: it
 /// is not a score and nothing is hidden by it.
 pub fn rank(finding: &Finding) -> u8 {
     match finding.kind {
         "import" if finding.capability.is_some() => 0,
-        "load-time-code" => 1,
-        "hardening" => 2,
-        "library" => 3,
-        "runpath" | "rpath" => 4,
-        _ if finding.demoted.is_some() => 6,
-        _ => 5,
+        "reach" if !finding.wide => 1,
+        "load-time-code" => 2,
+        "hardening" => 3,
+        "library" => 4,
+        "runpath" | "rpath" => 5,
+        _ if finding.demoted.is_some() => 7,
+        _ => 6,
     }
 }
 
 /// Whether a finding is in the group that is read first.
 pub fn matters(finding: &Finding) -> bool {
-    rank(finding) < 5
+    rank(finding) < 6
 }
 
 impl Report {

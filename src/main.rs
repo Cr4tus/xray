@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use xray::capability::{self, Capabilities};
 use xray::policy::{self, Policy};
-use xray::{diff, parse, report, sarif};
+use xray::{diff, parse, reach, report, sarif};
 
 const MAX_SETTINGS_FILE: u64 = 1 << 20;
 
@@ -118,7 +118,8 @@ fn run(cli: Cli) -> Result<(String, bool), String> {
     let named = |path: &Path, e: parse::ParseError| {
         format!("{}: {e}", report::printable(&path.display().to_string()))
     };
-    let before = parse::parse(&read(&old, limit)?).map_err(|e| named(&old, e))?;
+    let old_data = read(&old, limit)?;
+    let before = parse::parse(&old_data).map_err(|e| named(&old, e))?;
     let data = read(&new, limit)?;
     let after = parse::parse(&data).map_err(|e| named(&new, e))?;
     let mut result = diff::compare(&before, &after, &table, !no_noise_filter);
@@ -126,6 +127,12 @@ fn run(cli: Cli) -> Result<(String, bool), String> {
         parse::trace(&data, targets)
     })
     .map_err(|e| named(&new, e))?;
+    let wanted = reach::candidates(&before, &after, &table);
+    if !wanted.is_empty() {
+        let was = parse::reach(&old_data, &wanted, None).map_err(|e| named(&old, e))?;
+        let now = parse::reach(&data, &wanted, Some(&was)).map_err(|e| named(&new, e))?;
+        reach::apply(&mut result, &after, &table, &was, &now);
+    }
     policy::apply(&mut result, policy.as_ref(), &fail_on);
     let output = match format {
         Format::Text => report::text(&result, verbose),

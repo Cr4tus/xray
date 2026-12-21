@@ -27,7 +27,7 @@ pub fn printable(value: &str) -> String {
 /// How many names of a long call path are shown at each end.
 const PATH_ENDS: usize = 4;
 
-fn chain(path: &[String]) -> String {
+pub(crate) fn chain(path: &[String]) -> String {
     let mut names: Vec<String> = path.iter().map(|n| printable(n)).collect();
     if names.len() > PATH_ENDS * 2 {
         names.splice(PATH_ENDS..names.len() - PATH_ENDS, ["...".into()]);
@@ -272,7 +272,7 @@ fn array(items: impl Iterator<Item = String>) -> String {
 pub fn json(report: &Report, verbose: bool) -> String {
     let findings = array(report.findings.iter().map(|f| {
         format!(
-            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{},\"key\":{},{},\"fails\":{},\"usage\":{},\"demoted\":{}}}",
+            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{},\"key\":{},{},\"fails\":{},\"usage\":{},\"demoted\":{},\"wide\":{}}}",
             quote(f.kind),
             quote(&f.value),
             quote(&f.section),
@@ -284,6 +284,7 @@ pub fn json(report: &Report, verbose: bool) -> String {
             f.fails,
             usage(f.usage.as_ref()),
             f.demoted.map_or_else(|| "null".into(), |d| quote(d.label())),
+            f.wide,
         )
     }));
     let gained: Vec<String> = report
@@ -362,6 +363,7 @@ mod tests {
             places: vec![],
             usage: None,
             demoted: None,
+            wide: false,
         });
         report
             .gained
@@ -416,6 +418,7 @@ mod tests {
             places: vec![],
             usage: None,
             demoted: None,
+            wide: false,
         };
         let mut report = Report {
             findings: vec![
