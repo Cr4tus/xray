@@ -1,0 +1,129 @@
+# The merge gate. Require only the job named "gate" in branch protection.
+# The checks themselves live in ci/check.sh, ci/fixtures-check.sh and deny.toml,
+# so they can be run locally in the same way.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keep in step with the image in ci/check.sh. A newer Clippy can add lints,
+  # so the version changes only in a commit that also fixes what it reports.
+  RUST_VERSION: 1.95.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt --no-self-update
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run the merge gate
+        run: ci/check.sh
+
+  deps:
+    name: deps (cargo deny)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_DENY_VERSION: 0.22.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
+      - name: Restore cargo-deny
+        id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_VERSION }}
+      - name: Install cargo-deny
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked --version "$CARGO_DENY_VERSION" cargo-deny
+      - name: Check bans, licences, sources and advisories
+        run: cargo deny --locked check bans licenses sources advisories
+
+  fixtures:
+    # The committed binaries in tests/fixtures/bin must be what the sources
+    # build to. The job always runs and passes when nothing under tests/fixtures
+    # changed, so the gate can depend on it. The committed binaries were
+    # verified to reproduce on aarch64, so that is the runner used here; the
+    # nightly workflow also checks x86_64.
+    name: fixtures
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Find out whether the fixtures changed
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          # A new branch or a force push has no usable base; check in that case.
+          if [ "$EVENT" = push ] && ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- tests/fixtures ci/fixtures-check.sh; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing under tests/fixtures changed; skipping the rebuild."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Rebuild the fixtures and compare
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          podman --version
+          ci/fixtures-check.sh
+
+  gate:
+    # The one job to require in branch protection. It fails if any job failed,
+    # was cancelled or did not run.
+    name: gate
+    if: always()
+    needs: [check, deps, fixtures]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "A required job did not succeed." >&2
+              exit 1
+            fi
+          done
