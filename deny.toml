@@ -1,0 +1,44 @@
+# cargo-deny configuration. Run with: cargo deny check
+# Each section is as narrow as the current Cargo.lock allows.
+
+[graph]
+# The tool builds for Linux and macOS; Windows-only crates are not checked.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+]
+# Narrow exceptions, each for one crate rather than for everyone.
+exceptions = [
+    # The AArch64 decoder crates are licensed 0BSD, a permissive licence with
+    # no conditions.
+    { allow = ["0BSD"], crate = "yaxpeax-arch" },
+    { allow = ["0BSD"], crate = "yaxpeax-arm" },
+    # Unicode data tables, permissive; pulled in by unicode-ident through syn.
+    { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
