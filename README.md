@@ -66,6 +66,8 @@ With `--policy` alone, a blind spot that the old file did not have also fails th
 
 ## What it reports
 
+Findings are listed in an order that puts what matters first: new imports that have a capability, load-time code, lost hardening, new needed libraries, then new `RPATH` or `RUNPATH` entries. After a line "Also new:" come imports without a capability, strings and removed search paths. The order is fixed by kind and carries no score, nothing is hidden by it, and JSON and SARIF list findings in the same order.
+
 - New imported symbols, grouped into capabilities by [`data/capabilities.txt`](data/capabilities.txt).
 - New URLs, IP addresses, file paths, environment variable names and shell commands.
 - New `DT_NEEDED` libraries, and `RPATH` or `RUNPATH` entries added or removed.

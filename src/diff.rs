@@ -384,7 +384,32 @@ fn blind_spots(old: &Facts, new: &Facts, report: &mut Report) {
     }
 }
 
+/// Findings with a lower rank come first. Ranks 0 to 4 are the things a reviewer
+/// should read before anything else; the rest follow. It orders output only: it
+/// is not a score and nothing is hidden by it.
+pub fn rank(finding: &Finding) -> u8 {
+    match finding.kind {
+        "import" if finding.capability.is_some() => 0,
+        "load-time-code" => 1,
+        "hardening" => 2,
+        "library" => 3,
+        "runpath" | "rpath" => 4,
+        _ => 5,
+    }
+}
+
+/// Whether a finding is in the group that is read first.
+pub fn matters(finding: &Finding) -> bool {
+    rank(finding) < 5
+}
+
 impl Report {
+    /// Put findings that matter first. The sort is stable, so findings of one
+    /// rank keep the order they were found in.
+    pub fn order(&mut self) {
+        self.findings.sort_by_key(rank);
+    }
+
     /// How many findings and blind spots fail the run.
     pub fn failures(&self) -> usize {
         self.findings.iter().filter(|f| f.fails).count()
@@ -439,6 +464,7 @@ pub fn locate<E>(
     if filter {
         drop_unread_names(report);
     }
+    report.order();
     for message in traced.limitations {
         let listed = format!("tracing: {message}");
         if !report.limitations.contains(&listed) {
@@ -492,6 +518,7 @@ pub fn compare(old: &Facts, new: &Facts, capabilities: &Capabilities, filter: bo
     hardening(old, new, &mut report);
     load(old, new, &mut report);
     strings(old, new, filter, &mut report);
+    report.order();
     blind_spots(old, new, &mut report);
     for (side, facts) in [("old", old), ("new", new)] {
         let listed = facts.limitations.iter().map(|l| format!("{side}: {l}"));
@@ -696,6 +723,36 @@ mod tests {
             assert_eq!(report.findings.len(), kept, "{reads:?} {filter}");
             assert_eq!(report.noise.len(), 1 - kept);
         }
+    }
+
+    #[test]
+    fn findings_that_matter_come_first_and_nothing_is_hidden() {
+        let (mut old, mut new) = (facts(), facts());
+        old.needed = items(&["libc.so.6"]);
+        new.needed = items(&["libc.so.6", "libz.so.1"]);
+        new.runpath = items(&["/added"]);
+        new.imports = items(&["puts", "connect"]);
+        new.strings = items(&["/etc/passwd"]);
+        new.load = vec![entry(Some("a"), 1)];
+        new.hardening.relro = set(Relro::None);
+        let report = run(&old, &new);
+        let kinds: Vec<_> = report.findings.iter().map(|f| f.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                "import",
+                "load-time-code",
+                "hardening",
+                "library",
+                "runpath",
+                "import",
+                "file-path"
+            ]
+        );
+        assert_eq!(report.findings[0].value, "connect");
+        assert_eq!(report.findings[5].value, "puts");
+        let (first, rest): (Vec<_>, Vec<_>) = report.findings.iter().partition(|f| matters(f));
+        assert_eq!((first.len(), rest.len()), (5, 2));
     }
 
     #[test]

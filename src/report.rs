@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::diff::{Finding, Report, Status};
+use crate::diff::{Finding, Report, Status, matters};
 use crate::model::{Usage, Use};
 
 const EMPTY: &str =
@@ -86,7 +86,12 @@ pub fn text(report: &Report, verbose: bool) -> String {
         let _ = writeln!(out, "{EMPTY}");
     } else {
         let _ = writeln!(out, "New in the second file ({}):", shown.len());
-        for f in shown {
+        // Findings are ordered, so the group that matters is first.
+        let first = shown.iter().filter(|f| matters(f)).count();
+        for (i, f) in shown.into_iter().enumerate() {
+            if i == first && first > 0 {
+                out.push_str("  Also new:\n");
+            }
             let _ = write!(
                 out,
                 "  {:<15} {}  [{} @ {:#x}]",
@@ -353,6 +358,44 @@ mod tests {
         }
         assert!(!json(&report, false).contains("open64"));
         assert_eq!(quote("a b"), "\"a b\"");
+    }
+
+    #[test]
+    fn findings_that_matter_are_printed_first() {
+        let make = |kind, value: &str, capability: Option<&str>| crate::diff::Finding {
+            kind,
+            value: value.into(),
+            section: ".s".into(),
+            offset: 1,
+            capability: capability.map(str::to_owned),
+            note: None,
+            key: value.into(),
+            status: Status::New,
+            fails: false,
+            places: vec![],
+            usage: None,
+        };
+        let mut report = Report {
+            findings: vec![
+                make("file-path", "/etc/x", None),
+                make("import", "puts", None),
+                make("library", "libz.so.1", None),
+                make("import", "connect", Some("network")),
+            ],
+            ..Report::default()
+        };
+        report.order();
+        let out = text(&report, false);
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {out}"))
+        };
+        assert!(at("connect") < at("libz.so.1"));
+        assert!(at("libz.so.1") < at("Also new:"));
+        assert!(at("Also new:") < at("puts") && at("Also new:") < at("/etc/x"));
+        // A report with only one group has no divider.
+        report.findings.truncate(1);
+        assert!(!text(&report, false).contains("Also new:"));
     }
 
     #[test]
