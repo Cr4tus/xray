@@ -676,8 +676,10 @@ impl<'a> Reader<'a> {
         if self.arch == "aarch64" {
             // `svc #0`; instructions are four bytes and aligned.
             return code
-                .chunks_exact(4)
-                .filter(|w| *w == [0x01, 0x00, 0x00, 0xd4])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|w| **w == [0x01, 0x00, 0x00, 0xd4])
                 .count() as u64;
         }
         Decoder::new(64, code, DecoderOptions::NONE)

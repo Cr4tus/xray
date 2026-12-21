@@ -259,9 +259,9 @@ impl<'a> Reader<'a> {
                 continue;
             };
             let skip = (address.wrapping_neg() % 8) as usize;
-            let words = bytes.get(skip..).unwrap_or_default().chunks_exact(8);
-            for (i, word) in words.enumerate() {
-                let value = word.try_into().map_or(0, u64::from_le_bytes);
+            let words = bytes.get(skip..).unwrap_or_default().as_chunks::<8>().0;
+            for (i, word) in words.iter().enumerate() {
+                let value = u64::from_le_bytes(*word);
                 follow(address.wrapping_add((skip + i * 8) as u64), value);
             }
         }

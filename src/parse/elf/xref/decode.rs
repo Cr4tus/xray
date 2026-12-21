@@ -179,7 +179,7 @@ fn arm(
     emit: &mut impl FnMut(Event, u64) -> bool,
 ) -> bool {
     let mut registers = Registers::default();
-    for (index, word) in code.chunks_exact(4).enumerate() {
+    for (index, word) in code.as_chunks::<4>().0.iter().enumerate() {
         let at = base.wrapping_add(index as u64 * 4);
         if starts.contains(&at) {
             registers = Registers::default();
@@ -209,7 +209,7 @@ pub fn stub(machine: Machine, at: u64, code: &[u8]) -> Option<u64> {
         Machine::Arm => {
             let mut registers = Registers::default();
             let mut slot = None;
-            for (index, word) in code.chunks_exact(4).take(5).enumerate() {
+            for (index, word) in code.as_chunks::<4>().0.iter().take(5).enumerate() {
                 let opcode = InstDecoder::default()
                     .decode(&mut U8Reader::new(word))
                     .ok()?
