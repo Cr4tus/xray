@@ -1,0 +1,232 @@
+# Scheduled checks. None of these is a merge gate, and none can block a pull
+# request. A failure here is a finding to look at, not a broken build.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # daily: fuzzing
+    - cron: "47 4 * * 0" # weekly, Sunday: everything else
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Stable toolchain for coverage, fixtures and tool installs. Keep in step with
+  # RUST_VERSION in ci.yml.
+  RUST_VERSION: 1.95.0
+  # A fixed nightly, so a broken nightly cannot fail the whole schedule. Update
+  # it by hand, see docs/ci.md.
+  NIGHTLY: nightly-2026-12-15
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 3 * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [elf, classify, capabilities, policy]
+    env:
+      CARGO_FUZZ_VERSION: 0.13.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal --no-self-update
+          rustup default "$NIGHTLY"
+      - name: Restore cargo-fuzz
+        id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ env.CARGO_FUZZ_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ env.NIGHTLY }}
+      - name: Install cargo-fuzz
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked --version "$CARGO_FUZZ_VERSION" cargo-fuzz
+      - name: Restore the corpus
+        # The corpus is a cache and is saved after every run, so it keeps growing.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz for five minutes
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo fuzz run "$TARGET" -- -max_total_time=300 -rss_limit_mb=2048
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+
+  miri:
+    name: miri
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 4 * * 0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust with Miri
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src --no-self-update
+          rustup default "$NIGHTLY"
+      # The three skipped tests are property tests that take too long under Miri.
+      - name: Run the library tests under Miri
+        run: |
+          cargo miri setup
+          cargo miri test --locked --lib -- --skip stability --skip quoting_round --skip any_text
+
+  mutants:
+    name: mutants
+    # Reports which changed code the tests would not notice. It does not fail
+    # the run when mutants survive.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 4 * * 0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_MUTANTS_VERSION: 27.1.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
+      - name: Restore cargo-mutants
+        id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-${{ env.CARGO_MUTANTS_VERSION }}-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_VERSION }}
+      - name: Install cargo-mutants
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked --version "$CARGO_MUTANTS_VERSION" cargo-mutants
+      - name: Make the diff
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # On a branch, compare with main. On main, compare with a week ago.
+          if [ "$REF_NAME" = main ]; then
+            base=$(git rev-list -n 1 --before="7 days ago" HEAD || true)
+          else
+            base=$(git merge-base origin/main HEAD)
+          fi
+          if [ -z "$base" ]; then
+            : > mutants.diff
+          else
+            git diff "$base" HEAD -- src > mutants.diff
+          fi
+          wc -l mutants.diff
+      - name: Mutate the changed code
+        continue-on-error: true
+        run: |
+          if [ -s mutants.diff ]; then
+            cargo mutants --locked --jobs 2 --in-diff mutants.diff
+          else
+            echo "No change under src, nothing to mutate."
+          fi
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-report
+          path: mutants.out
+          if-no-files-found: ignore
+
+  coverage:
+    name: coverage
+    # Reports line coverage. There is no threshold.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 4 * * 0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_LLVM_COV_VERSION: 0.9.4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component llvm-tools-preview --no-self-update
+          rustup default "$RUST_VERSION"
+      - name: Restore cargo-llvm-cov
+        id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-llvm-cov
+          key: cargo-llvm-cov-${{ env.CARGO_LLVM_COV_VERSION }}-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_VERSION }}
+      - name: Install cargo-llvm-cov
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked --version "$CARGO_LLVM_COV_VERSION" cargo-llvm-cov
+      - name: Measure coverage
+        run: |
+          cargo llvm-cov --locked --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: lcov.info
+
+  fixtures:
+    name: fixtures (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 4 * * 0'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rebuild the fixtures and compare
+        run: |
+          podman --version
+          ci/fixtures-check.sh
+
+  advisories:
+    # New advisories appear without any change to this repository.
+    name: advisories
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 4 * * 0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_DENY_VERSION: 0.22.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
+      - name: Restore cargo-deny
+        id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_VERSION }}
+      - name: Install cargo-deny
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked --version "$CARGO_DENY_VERSION" cargo-deny
+      - name: Check advisories
+        run: cargo deny --locked check advisories
