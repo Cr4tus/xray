@@ -1,0 +1,33 @@
+#!/bin/sh
+# Runs the merge gate on each commit that is about to be pushed. Install it
+# with ci/install-hooks.sh. Skip it for one push with `git push --no-verify`.
+set -eu
+
+zero=0000000000000000000000000000000000000000
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/xray-prepush.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+
+# git passes "<local ref> <local sha> <remote ref> <remote sha>" lines on stdin.
+while read -r _ local_sha _ _; do
+    # A branch deletion has nothing to check.
+    [ "$local_sha" = "$zero" ] && continue
+
+    echo "pre-push: checking $(git rev-parse --short "$local_sha")"
+    # Export the commit itself, so uncommitted changes cannot hide a failure.
+    dir=$tmp/$local_sha
+    mkdir "$dir"
+    git archive "$local_sha" | tar -x -C "$dir"
+
+    # Keep the build output outside the exported tree, so dependencies are not
+    # rebuilt on every push.
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/xray-prepush-target}"
+    export CARGO_TARGET_DIR
+    sh "$dir/ci/check.sh"
+
+    podman=${PODMAN:-podman}
+    if command -v "$podman" >/dev/null 2>&1 && "$podman" info >/dev/null 2>&1; then
+        sh "$dir/ci/check.sh" --linux
+    else
+        echo "pre-push: podman is not running, so the Linux run is skipped" >&2
+    fi
+done
