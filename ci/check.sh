@@ -13,11 +13,11 @@ set -eu
 # GitHub workflows use the same version (RUST_VERSION in .github/workflows/ci.yml).
 # To update it, pull the new tag and read the digest of the multi-architecture
 # index, not of one platform:
-#   podman pull docker.io/library/rust:1.95.0-slim-bookworm
-#   podman image inspect docker.io/library/rust:1.95.0-slim-bookworm --format '{{.RepoDigests}}'
+#   podman pull docker.io/library/rust:1.100.1-slim-bookworm
+#   podman image inspect docker.io/library/rust:1.100.1-slim-bookworm --format '{{.RepoDigests}}'
 #   podman manifest inspect docker.io/library/rust@sha256:<digest> | head -3
 # Use the digest for which the last command prints an image index.
-IMAGE=docker.io/library/rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082
+IMAGE=docker.io/library/rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")

@@ -18,7 +18,7 @@ concurrency:
 env:
   # Stable toolchain for coverage, fixtures and tool installs. Keep in step with
   # RUST_VERSION in ci.yml.
-  RUST_VERSION: 1.95.0
+  RUST_VERSION: 1.100.1
   # A fixed nightly, so a broken nightly cannot fail the whole schedule. Update
   # it by hand, see docs/ci.md.
   NIGHTLY: nightly-2026-12-15
