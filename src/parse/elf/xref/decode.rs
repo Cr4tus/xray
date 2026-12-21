@@ -16,6 +16,9 @@ pub enum Machine {
 pub enum Event {
     Call(u64),
     Jump(u64),
+    /// A call through a register, or through the memory at the address given.
+    /// Where it goes is not known unless that address is an import's slot.
+    Indirect(Option<u64>),
     /// An address the code computes or reads from.
     Reference(u64),
     /// A constant that is an address only in a fixed-position executable.
@@ -55,6 +58,12 @@ fn x86(base: u64, code: &[u8], emit: &mut impl FnMut(Event, u64) -> bool) -> boo
         let mut room = true;
         match i.flow_control() {
             FlowControl::Call if near => room = emit(Event::Call(i.near_branch_target()), at),
+            FlowControl::IndirectCall => {
+                let slot = i
+                    .is_ip_rel_memory_operand()
+                    .then(|| i.ip_rel_memory_address());
+                room = emit(Event::Indirect(slot), at);
+            }
             FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch if near => {
                 room = emit(Event::Jump(i.near_branch_target()), at);
             }
@@ -113,7 +122,7 @@ impl Registers {
                 self.0[..19].fill(None);
                 match *first {
                     Operand::PCOffset(o) => Some(Event::Call(relative(o))),
-                    _ => None,
+                    _ => Some(Event::Indirect(None)),
                 }
             }
             Opcode::B | Opcode::Bcc(_) => match *first {

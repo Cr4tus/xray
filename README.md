@@ -33,6 +33,14 @@ For each new import and string, the report names up to three functions that refe
 - "No reference found in the code" means this analysis found none. It does not mean the value is unused.
 - Stripped files take function starts from the unwind table (`.eh_frame_hdr`), and unnamed functions appear as `fn@0x...`.
 
+## Strings listed lower
+
+A new URL, IP address, file path or shell command is listed in a separate section, "Unreferenced or not reaching a matching call", when the trace shows one of two things: no function references it and it is not stored in data, or no function using it reaches by direct calls an import that takes that kind of string. The imports are listed in [`data/sinks.txt`](data/sinks.txt): file calls such as `open`, `fopen` and `stat`, network calls such as `connect` and `getaddrinfo`, and `exec` and `system`. A function that makes a call through a pointer counts as reaching any of them, because where that call goes is not known.
+
+This only moves a string down the page. It is still a finding, it is counted and failed on by `--policy` and `--fail-on` exactly as before, and in JSON it carries `"demoted":"unreferenced"` or `"demoted":"no-matching-call"` (`null` otherwise). Nothing is left out of the output.
+
+Strings are left where they are when the trace could not judge: static files, files that were only partly read, and strings also stored in data. A string passed to a function of another library, or to a file call that is not in `data/sinks.txt`, is demoted wrongly. A function that tail-jumps through a pointer is not seen as making an indirect call. Names of environment variables are not moved by this rule; the `environment-not-read` rule below applies to them as before.
+
 ## Policy and exit status
 
 | Status | Meaning |

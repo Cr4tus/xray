@@ -2,7 +2,8 @@
 
 use std::fmt::Write;
 
-use crate::diff::{Finding, Report, Status, matters};
+use crate::classify::Class;
+use crate::diff::{Demotion, Finding, Report, Status, matters};
 use crate::model::{Usage, Use};
 
 const EMPTY: &str =
@@ -64,6 +65,54 @@ pub(crate) fn used_by(usage: &Usage) -> Vec<String> {
     lines
 }
 
+fn write_finding(out: &mut String, f: &Finding) {
+    // Writing to a String cannot fail, so the results are ignored.
+    let _ = write!(
+        out,
+        "  {:<15} {}  [{} @ {:#x}]",
+        f.kind,
+        printable(&f.value),
+        printable(&f.section),
+        f.offset
+    );
+    if let Some(capability) = &f.capability {
+        let _ = write!(out, " ({})", printable(capability));
+    }
+    if let Some(note) = &f.note {
+        let _ = write!(out, " - {note}");
+    }
+    match &f.status {
+        Status::New => {}
+        Status::Expected => out.push_str(" - expected"),
+        Status::Accepted(reason) => {
+            let _ = write!(out, " - accepted: {}", printable(reason));
+        }
+    }
+    out.push('\n');
+    if let Some(usage) = &f.usage {
+        for line in used_by(usage) {
+            let _ = writeln!(out, "      {line}");
+        }
+    }
+    if f.demoted == Some(Demotion::NoMatchingCall) {
+        let _ = writeln!(out, "      {}", no_match(f.kind));
+    }
+}
+
+/// Says what kind of call none of the users reached.
+fn no_match(kind: &str) -> &'static str {
+    match Class::from_label(kind) {
+        Some(Class::EnvVar) => "no function using it reads the environment",
+        Some(Class::Url | Class::Ip) => {
+            "no direct-call route from its users to a call that takes a network address"
+        }
+        Some(Class::Command) => "no direct-call route from its users to a call that runs a command",
+        _ => {
+            "no direct-call route from its users to a call that takes a file name or runs a program"
+        }
+    }
+}
+
 pub fn text(report: &Report, verbose: bool) -> String {
     let mut out = String::new();
     // Writing to a String cannot fail, so the results are ignored.
@@ -82,43 +131,33 @@ pub fn text(report: &Report, verbose: bool) -> String {
         .filter(|f| verbose || f.status == Status::New)
         .collect();
     let covered = report.findings.len() - shown.len();
+    // Findings are ordered, so what matters is first and the demoted come last.
+    let (low, main): (Vec<&Finding>, Vec<&Finding>) =
+        shown.into_iter().partition(|f| f.demoted.is_some());
     if report.findings.is_empty() {
         let _ = writeln!(out, "{EMPTY}");
-    } else {
-        let _ = writeln!(out, "New in the second file ({}):", shown.len());
-        // Findings are ordered, so the group that matters is first.
-        let first = shown.iter().filter(|f| matters(f)).count();
-        for (i, f) in shown.into_iter().enumerate() {
+    }
+    if !main.is_empty() || (low.is_empty() && !report.findings.is_empty()) {
+        let _ = writeln!(out, "New in the second file ({}):", main.len());
+        let first = main.iter().filter(|f| matters(f)).count();
+        for (i, f) in main.into_iter().enumerate() {
             if i == first && first > 0 {
                 out.push_str("  Also new:\n");
             }
-            let _ = write!(
-                out,
-                "  {:<15} {}  [{} @ {:#x}]",
-                f.kind,
-                printable(&f.value),
-                printable(&f.section),
-                f.offset
-            );
-            if let Some(capability) = &f.capability {
-                let _ = write!(out, " ({})", printable(capability));
-            }
-            if let Some(note) = &f.note {
-                let _ = write!(out, " - {note}");
-            }
-            match &f.status {
-                Status::New => {}
-                Status::Expected => out.push_str(" - expected"),
-                Status::Accepted(reason) => {
-                    let _ = write!(out, " - accepted: {}", printable(reason));
-                }
-            }
+            write_finding(&mut out, f);
+        }
+    }
+    if !low.is_empty() {
+        if !out.is_empty() && !out.ends_with("\n\n") {
             out.push('\n');
-            if let Some(usage) = &f.usage {
-                for line in used_by(usage) {
-                    let _ = writeln!(out, "      {line}");
-                }
-            }
+        }
+        let _ = writeln!(
+            out,
+            "Unreferenced or not reaching a matching call ({}):",
+            low.len()
+        );
+        for f in low {
+            write_finding(&mut out, f);
         }
     }
     if covered > 0 {
@@ -233,7 +272,7 @@ fn array(items: impl Iterator<Item = String>) -> String {
 pub fn json(report: &Report, verbose: bool) -> String {
     let findings = array(report.findings.iter().map(|f| {
         format!(
-            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{},\"key\":{},{},\"fails\":{},\"usage\":{}}}",
+            "{{\"kind\":{},\"value\":{},\"section\":{},\"offset\":{},\"capability\":{},\"note\":{},\"key\":{},{},\"fails\":{},\"usage\":{},\"demoted\":{}}}",
             quote(f.kind),
             quote(&f.value),
             quote(&f.section),
@@ -244,6 +283,7 @@ pub fn json(report: &Report, verbose: bool) -> String {
             status(&f.status),
             f.fails,
             usage(f.usage.as_ref()),
+            f.demoted.map_or_else(|| "null".into(), |d| quote(d.label())),
         )
     }));
     let gained: Vec<String> = report
@@ -321,6 +361,7 @@ mod tests {
             fails: true,
             places: vec![],
             usage: None,
+            demoted: None,
         });
         report
             .gained
@@ -374,6 +415,7 @@ mod tests {
             fails: false,
             places: vec![],
             usage: None,
+            demoted: None,
         };
         let mut report = Report {
             findings: vec![
@@ -422,6 +464,7 @@ mod tests {
             uses: vec![unreached],
             total: 3,
             from_data: false,
+            reaches: None,
         };
         assert_eq!(
             used_by(&usage),

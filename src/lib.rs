@@ -7,5 +7,6 @@ pub mod parse;
 pub mod policy;
 pub mod report;
 pub mod sarif;
+pub mod sinks;
 #[cfg(test)]
 mod stability;

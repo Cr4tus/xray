@@ -266,6 +266,7 @@ mod tests {
             fails: false,
             places: vec![],
             usage: None,
+            demoted: None,
         };
         let mut report = Report {
             findings: vec![finding(Some("network")), finding(None)],

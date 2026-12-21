@@ -13,7 +13,8 @@ use object::read::ReadRef;
 use object::read::elf::{FileHeader, ProgramHeader, Sym};
 
 use super::{MAX_STRING_LEN, Reader};
-use crate::model::{Root, Target, Trace, Usage, Use};
+use crate::model::{Reaches, Root, Sink, Target, Trace, Usage, Use};
+use crate::sinks;
 use decode::{Event, Machine};
 
 const MAX_EVENTS: usize = 1 << 22;
@@ -82,6 +83,31 @@ impl Graph {
             }
         }
         parent
+    }
+
+    /// Each function with the functions that call it directly.
+    fn callers(&self) -> BTreeMap<u64, Vec<u64>> {
+        let mut callers: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (&from, to) in &self.calls {
+            for &to in to {
+                callers.entry(to).or_default().push(from);
+            }
+        }
+        callers
+    }
+
+    /// `seeds` and every function that reaches one of them by direct calls.
+    fn closure(callers: &BTreeMap<u64, Vec<u64>>, seeds: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let mut seen = seeds.clone();
+        let mut queue: VecDeque<u64> = seeds.iter().copied().collect();
+        while let Some(at) = queue.pop_front() {
+            for &from in callers.get(&at).into_iter().flatten() {
+                if seen.insert(from) {
+                    queue.push_back(from);
+                }
+            }
+        }
+        seen
     }
 
     fn path(&self, parent: &BTreeMap<u64, Option<u64>>, mut at: u64) -> Vec<String> {
@@ -192,6 +218,16 @@ impl<'a> Reader<'a> {
             }
         }
 
+        // Then one for each kind of sink, in the order of `Sink::ALL`.
+        for (&slot, reloc) in relocations.iter().filter(|(_, r)| r.symbol != 0) {
+            let name = symbols
+                .get(reloc.symbol as usize)
+                .and_then(|(s, _)| self.dynamic_name(&dynamic, u64::from(s.st_name(LE))));
+            for sink in name.iter().flat_map(|n| sinks::of(n)) {
+                wanted.add(slot, 8, environment + 1 + *sink as usize);
+            }
+        }
+
         // Strings: the bytes from their start to their end.
         for (target, t) in targets.iter().enumerate() {
             let Target::Strings(offsets) = t else {
@@ -291,6 +327,11 @@ impl<'a> Reader<'a> {
         starts.extend(&loaded);
         starts.insert(entry);
 
+        let import_slots: BTreeSet<u64> = relocations
+            .iter()
+            .filter(|(_, r)| r.symbol != 0)
+            .map(|(&slot, _)| slot)
+            .collect();
         let fixed = self.header.e_type(LE) == elf::ET_EXEC;
         let mut events = Vec::new();
         for &(address, bytes) in &code {
@@ -301,6 +342,8 @@ impl<'a> Reader<'a> {
                     Event::Reference(to) => wanted.at(to).is_some() || is_code(to),
                     Event::Immediate(to) => fixed && (wanted.at(to).is_some() || is_code(to)),
                     Event::Call(_) | Event::Jump(_) => true,
+                    // A call through an import's slot goes where the import does.
+                    Event::Indirect(slot) => slot.is_none_or(|s| !import_slots.contains(&s)),
                 };
                 if keep {
                     events.push((at, event));
@@ -342,13 +385,20 @@ impl<'a> Reader<'a> {
             let &start = starts.range(..=address).next_back()?;
             (start >= range_of(&code, address)?).then_some(start)
         };
-        let mut users: Vec<BTreeSet<u64>> = vec![BTreeSet::new(); targets.len() + 1];
+        // Functions that call through a pointer: where they go is not known.
+        let mut indirect = BTreeSet::new();
+        let mut users: Vec<BTreeSet<u64>> =
+            vec![BTreeSet::new(); targets.len() + 1 + Sink::ALL.len()];
         let mut pairs = 0;
         for &(at, event) in &events {
             let Some(from) = function_at(at) else {
                 continue;
             };
             let (to, edge) = match event {
+                Event::Indirect(_) => {
+                    indirect.insert(from);
+                    continue;
+                }
                 Event::Call(to) => (to, true),
                 // A jump inside a function is not a call.
                 Event::Jump(to) => (to, starts.contains(&to) && to != from),
@@ -381,7 +431,21 @@ impl<'a> Reader<'a> {
             (Root::Entry, graph.reach(&entry)),
         ];
 
+        let sink_users = users.split_off(targets.len() + 1);
         let readers = users.pop().unwrap_or_default();
+        // Functions that reach each kind of sink by direct calls, only worked
+        // out when a string is being traced.
+        let any_string = targets.iter().any(|t| matches!(t, Target::Strings(_)));
+        let sink_reach: Vec<BTreeSet<u64>> = if any_string {
+            let callers = graph.callers();
+            sink_users
+                .iter()
+                // A call through a pointer could go to any sink.
+                .map(|direct| Graph::closure(&callers, &direct.union(&indirect).copied().collect()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // A statically linked file, or one only partly read, cannot be judged.
         let judged = !dynamic.tags.is_empty() && self.limitations.is_empty();
         let reads = |f: &u64| {
@@ -432,6 +496,18 @@ impl<'a> Reader<'a> {
                     total: ranked.len(),
                     from_data: in_data.contains(&target),
                     reads_environment: judged.then(|| functions.iter().any(reads)),
+                    reaches: (judged && any_string).then(|| {
+                        let any = |i: usize| {
+                            sink_reach
+                                .get(i)
+                                .is_some_and(|set| functions.iter().any(|f| set.contains(f)))
+                        };
+                        Reaches {
+                            file: any(Sink::File as usize),
+                            network: any(Sink::Network as usize),
+                            exec: any(Sink::Exec as usize),
+                        }
+                    }),
                 }
             })
             .collect();
