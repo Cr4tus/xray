@@ -17,7 +17,7 @@ build() {
 build_arch() {
     arch=$1
     for case in url ip path env command network process filesystem privileges \
-        dlopen mprotect initarray ifunc rebuild; do
+        dlopen mprotect initarray ifunc rebuild sinks; do
         build $arch $case old $case.c
         build $arch $case new $case.c -DNEW
     done
