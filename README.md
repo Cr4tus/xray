@@ -123,6 +123,10 @@ cargo +nightly fuzz run elf -- -max_total_time=60
 
 Fuzz runs are short so far: minutes per target on 18 December 2026. One found an arithmetic overflow in the tracer, now fixed, with the input kept in `tests/fixtures/regressions`. The runs after the fix found no crash.
 
+## Continuous integration
+
+`ci/check.sh` is the merge gate: formatting, Clippy with warnings denied, the tests and a type check of the fuzz crate. `ci/check.sh --linux` runs the same steps in a pinned Rust image under Podman. The GitHub workflows call the same scripts. [`docs/ci.md`](docs/ci.md) describes each job, how to run them locally and how to set up branch protection.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
