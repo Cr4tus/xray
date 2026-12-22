@@ -61,11 +61,11 @@ Nothing third-party floats. Dependabot proposes new action versions; the rest is
 - Token permissions, `persist-credentials`, secrets, and the effect of branch protection. The workflows request `contents: read` only and use no secrets.
 - Caching behaviour. `Swatinem/rust-cache` saves only on `main`, so pull requests read the cache but do not write it.
 - `zizmor` runs with `--offline` in `ci/lint.sh`, so the checks that need GitHub's API (for example whether a pinned SHA is on a real tag) do not run.
-- The workflows themselves. They are linted but have not run, because there is no GitHub repository yet. Expect to fix small things on the first runs, for example whether Podman is installed on the arm runner image.
+- The workflows themselves. `ci/lint.sh` checks them, but only GitHub's runners show how they behave, for example whether Podman is installed on the arm runner image.
 
 ## Recommended branch protection
 
-For `main`, once the repository exists:
+For `main`:
 
 - Require a pull request before merging.
 - Require status checks to pass, and select only `gate`. Do not select the matrix jobs by name; their names change when the matrix does.
@@ -73,7 +73,7 @@ For `main`, once the repository exists:
 - Block force pushes and deletion of `main`.
 - In Actions settings, set the default workflow token to read-only and require approval for workflow runs from outside collaborators.
 
-## Before the first push of a public repository
+## Before making a repository public
 
 - Scan the whole history for secrets, not only the current tree, for example with `gitleaks git` or `trufflehog git file://.`. Anything found is public once pushed, so rewrite the history first, before anyone clones it.
 - Commit author and committer emails are published with the history. Check what the history contains with `git log --format='%ae %ce' | sort -u`. To use a GitHub noreply address from now on, turn on "Keep my email addresses private" in your GitHub email settings and set `git config user.email <id>+<name>@users.noreply.github.com`. Commits that already exist keep their old address unless you rewrite them.
