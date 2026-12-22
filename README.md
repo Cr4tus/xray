@@ -4,11 +4,13 @@ Compares two versions of a native binary or shared library and lists what the ne
 
 It is a review aid for dependency and package updates. It is not a malware detector, and an empty report is no verdict on a file.
 
-Status: milestone 3. ELF only, x86-64 and AArch64.
+Status: early, version 0.1.0, not published to crates.io. ELF only, x86-64 and AArch64.
 
 ## Measured
 
-On twelve ordinary library updates, xray reported 43 new facts where malcontent reported 7 added behaviours. Without noise removal it reported 105; all of the difference comes from dropping variable names that nothing reads, a rule written after looking at these same pairs. For the xz 5.6.1 backdoor, xray shows four neutral facts, including the two IFUNC resolvers the backdoor relies on, while malcontent's signatures flag it as critical. Full tables, the method and the timings are in [`docs/results.md`](docs/results.md).
+These numbers were measured on 18 December 2026, before `reach` findings and the lower strings section existed. They have not been repeated with the current build, so treat them as a record of that version. Later checks are in [`docs/results.md`](docs/results.md).
+
+On twelve ordinary library updates, xray reported 43 new facts where malcontent reported 7 added behaviours. Without noise removal it reported 105; all of the difference comes from dropping variable names that nothing reads, a rule written after looking at these same pairs. For the xz 5.6.1 backdoor, xray showed four neutral facts, including the two IFUNC resolvers the backdoor relies on, while malcontent's signatures flag it as critical. Full tables, the method and the timings are in [`docs/results.md`](docs/results.md).
 
 ## Use
 
@@ -17,7 +19,10 @@ cargo run --release -- diff old.so new.so
 cargo run --release -- diff old.so new.so --format json
 cargo run --release -- diff old.so new.so --format sarif
 cargo run --release -- diff old.so new.so --verbose   # also list what was removed as noise
+cargo run --release -- diff old.so new.so --no-noise-filter   # keep the noise, to see what the filter removes
 ```
+
+`--capabilities FILE` replaces the built-in capability list and `--max-size MIB` (default 512) sets the largest input accepted. `xray diff --help` lists every option.
 
 ## Who uses it
 
@@ -91,7 +96,7 @@ With `--policy` alone, a blind spot that the old file did not have also fails th
 
 ## What it reports
 
-Findings are listed in an order that puts what matters first: new imports that have a capability, load-time code, lost hardening, new needed libraries, then new `RPATH` or `RUNPATH` entries. After a line "Also new:" come imports without a capability, strings and removed search paths. The order is fixed by kind and carries no score, nothing is hidden by it, and JSON and SARIF list findings in the same order.
+Findings are listed in an order that puts what matters first: new imports that have a capability, existing exports that now reach an old import (`reach`, unless marked wide), load-time code, lost hardening, new needed libraries, then new `RPATH` or `RUNPATH` entries. After a line "Also new:" come imports without a capability, strings and removed search paths. The order is fixed by kind and carries no score, nothing is hidden by it, and JSON and SARIF list findings in the same order.
 
 - New imported symbols, grouped into capabilities by [`data/capabilities.txt`](data/capabilities.txt).
 - Existing exports that can now reach an import the old file already had, for imports that matter (see above).
