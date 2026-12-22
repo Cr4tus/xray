@@ -3,6 +3,7 @@ name = "xray"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/Cr4tus/xray"
 description = "Compare two versions of a native binary and list what the new one added"
 publish = false
 
